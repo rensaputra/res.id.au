@@ -1,0 +1,131 @@
+---
+slug: fixing-calibre-busyerror-on-samba-cifs-kubuntu
+title: "Fixing Calibre's 'BusyError: database is locked' on a Samba Share in Kubuntu"
+authors: [rendy]
+tags: [kubuntu, linux, samba, cifs, calibre, troubleshooting]
+---
+
+Mounting a network folder via Samba (SMB/CIFS) in Kubuntu is a great way to centralize media and documents across devices. However, if you point **Calibre** at a library stored on a CIFS mount, you will likely hit an immediate crash: `apsw.BusyError: database is locked`.
+
+Here is a complete walkthrough of how to mount a Samba share properly in Kubuntu and fix the SQLite file-locking conflict in Calibre.
+
+{/* truncate */}
+
+## Part 1: Mounting a Samba Share in Kubuntu
+
+To allow desktop applications like Calibre to browse a network share like a local folder, mount it at the OS level using `cifs-utils` and `/etc/fstab`.
+
+### 1. Install CIFS Utilities and Create a Mount Point
+
+Open **Konsole** and install the required package, then create a local directory where the share will live:
+
+```bash
+sudo apt update && sudo apt install cifs-utils
+sudo mkdir -p /mnt/samba_share
+```
+
+### 2. Store Credentials Securely
+
+Create a hidden credentials file in your home directory so your Samba password isn't exposed in `/etc/fstab`:
+
+```bash
+nano ~/.smbcredentials
+```
+
+Add your credentials (ensure there are no trailing spaces or quotes):
+
+```text
+username=your_samba_username
+password=your_samba_password
+```
+
+Lock down the file permissions so only your user can read it:
+
+```bash
+chmod 600 ~/.smbcredentials
+```
+
+> **Troubleshooting `mount error(13): Permission denied`:** If mounting fails with error 13, verify that your credentials file has no hidden spaces (`cat -A ~/.smbcredentials`). If your Samba share allows anonymous access, omit the `credentials=` option and use `guest` instead.
+
+### 3. Configure `/etc/fstab`
+
+Open `/etc/fstab` to make the mount persistent across reboots:
+
+```bash
+sudo nano /etc/fstab
+```
+
+Add the following line at the bottom (replace `YOUR_SERVER_IP`, `SHARE_NAME`, and `YOUR_USER` with your actual values):
+
+```text
+//YOUR_SERVER_IP/SHARE_NAME  /mnt/samba_share  cifs  credentials=/home/YOUR_USER/.smbcredentials,uid=1000,gid=1000,nofail,_netdev  0  0
+```
+
+Reload systemd and mount the share:
+
+```bash
+sudo systemctl daemon-reload
+sudo mount -a
+```
+
+---
+
+## Part 2: The Calibre `BusyError` Problem
+
+Once the share is mounted, opening a Calibre library stored on `/mnt/samba_share` triggers an unhandled exception:
+
+```text
+apsw.BusyError: BusyError: database is locked
+```
+
+### Why This Happens
+
+Calibre stores its catalog in a SQLite database (`metadata.db`). When Calibre initializes or modifies the library, SQLite attempts to execute `BEGIN EXCLUSIVE TRANSACTION` using byte-range file locks. Over SMB/CIFS network mounts, byte-range locking frequently fails or conflicts with how the Linux kernel handles CIFS locks, causing SQLite to immediately throw a `BusyError`.
+
+---
+
+## Part 3: Fixing the Lock Error with `nobrl`
+
+To resolve this, pass the `nobrl` (**no** **b**yte-**r**ange **l**ocks) option to your CIFS mount in `/etc/fstab`. This tells the CIFS client not to send byte-range lock requests to the Samba server, allowing SQLite transactions to proceed smoothly.
+
+:::warning[Database Corruption Risk]
+Disabling byte-range locks with `nobrl` removes file-level lock protection across the network. **Never** open the same Calibre library from two computers at the same time when using `nobrl`, as simultaneous writes can corrupt `metadata.db`. If you access your library from multiple machines concurrently, keep your active library on a local SSD and use `rsync` to back it up to your Samba share instead.
+:::
+
+### 1. Close Calibre Completely
+
+Make sure no Calibre GUI or background server processes are running:
+
+```bash
+pkill -f calibre
+```
+
+### 2. Add `nobrl` to `/etc/fstab`
+
+Open `/etc/fstab` again and append `nobrl` to your mount options:
+
+```bash
+sudo nano /etc/fstab
+```
+
+Update the line so it looks like this:
+
+```text
+//YOUR_SERVER_IP/SHARE_NAME  /mnt/samba_share  cifs  credentials=/home/YOUR_USER/.smbcredentials,uid=1000,gid=1000,nobrl,nofail,_netdev  0  0
+```
+
+### 3. Remount the Share
+
+Unmount and remount `/mnt/samba_share` to apply the new flag:
+
+```bash
+sudo umount /mnt/samba_share && sudo mount -a
+```
+
+Verify that `nobrl` is active on the mount:
+
+```bash
+mount | grep samba_share
+```
+
+You should see `nobrl` listed inside the mount options in parentheses. Reopen Calibre—your network library will now load cleanly without any database lock errors.
