@@ -599,3 +599,824 @@ public class BackgroundWorker implements Runnable {
 - Need **instant cross-thread visibility** for a single read/write? $\rightarrow$ **`volatile`**
 - Need **atomic compound operations** (like counters or accumulators)? $\rightarrow$ **`AtomicInteger` / `AtomicReference`**
 - Need **complex multi-variable synchronization**? $\rightarrow$ **`synchronized` or `ReentrantLock`**
+
+---
+
+### 9. Fail-Fast vs Fail-Safe Iterators
+
+When looping through a collection while another part of your code (or another thread) adds or removes elements, Java iterators follow one of two strategies:
+
+- **Fail-Fast:** Immediately crashes with an error if the collection structure changes mid-loop.
+- **Fail-Safe (Weakly Consistent):** Keeps looping smoothly without throwing an error.
+
+```mermaid
+flowchart TD
+    A["Collection Mutated During Iteration"] --> B{"Iterator Type?"}
+
+    B -- Fail-Fast --> C["Checks modCount != expectedModCount"]
+    C --> D["Throws ConcurrentModificationException 💥"]
+
+    B -- Fail-Safe --> E["Iterates over cloned snapshot or live CAS nodes"]
+    E --> F["Finishes loop safely without exception ✅"]
+```
+
+---
+
+#### Quick Comparison Table
+
+| Feature                  | Fail-Fast Iterator                                               | Fail-Safe Iterator                                        |
+| ------------------------ | ---------------------------------------------------------------- | --------------------------------------------------------- |
+| **Behavior on Mutation** | Throws `ConcurrentModificationException` immediately             | Does **not** throw any exception                          |
+| **How It Works**         | Tracks an internal `modCount` counter on the original collection | Works on a **cloned copy** or weakly consistent view      |
+| **Memory Overhead**      | Low (reads directly from the original collection)                | Higher (cloning arrays takes extra memory)                |
+| **Data Freshness**       | Always sees live state (until it crashes)                        | May miss recent updates if iterating over an old snapshot |
+| **Common Examples**      | `ArrayList`, `HashMap`, `HashSet`                                | `ConcurrentHashMap`, `CopyOnWriteArrayList`               |
+
+---
+
+#### 1. Fail-Fast in Action (And How to Fix It)
+
+Standard collections (`java.util` package) maintain a modification counter (`modCount`). If the counter changes outside the iterator's own `.remove()` method, it fails immediately.
+
+```java
+List<String> languages = new ArrayList<>(List.of("Java", "Python", "Go"));
+
+// ❌ FAIL-FAST TRAP: Modifying the list directly inside a for-each loop
+for (String lang : languages) {
+    if (lang.equals("Python")) {
+        languages.remove(lang); // Throws ConcurrentModificationException!
+    }
+}
+
+// ✅ SAFE FIX 1: Use Iterator's own remove() method
+Iterator<String> iterator = languages.iterator();
+while (iterator.hasNext()) {
+    if (iterator.next().equals("Python")) {
+        iterator.remove(); // Updates expectedModCount safely
+    }
+}
+
+// ✅ SAFE FIX 2: Modern Java removeIf()
+languages.removeIf(lang -> lang.equals("Python"));
+
+```
+
+---
+
+#### 2. Fail-Safe in Action
+
+Concurrent collections (`java.util.concurrent` package) are built for multi-threaded reads and writes:
+
+- **`CopyOnWriteArrayList`:** Creates a brand-new copy of the underlying array on every write, letting existing iterators finish reading the old snapshot untouched.
+
+- **`ConcurrentHashMap`:** Uses a _weakly consistent_ iterator—it traverses live buckets without locking or throwing exceptions, though it doesn't guarantee reflecting modifications made after iteration started.
+
+```java
+// ✅ FAIL-SAFE: Iterating while modifying concurrently works cleanly
+ConcurrentHashMap<String, Integer> scores = new ConcurrentHashMap<>();
+scores.put("Alice", 10);
+scores.put("Bob", 20);
+
+for (String player : scores.keySet()) {
+    scores.put("Charlie", 30); // No ConcurrentModificationException!
+}
+
+```
+
+---
+
+#### Key Takeaway
+
+- **Single-threaded loops:** Use standard `ArrayList` / `HashMap` (Fail-Fast), and remove items safely using `.removeIf()` or `iterator.remove()`.
+- **Multi-threaded reads/writes:** Switch to `ConcurrentHashMap` or `CopyOnWriteArrayList` (Fail-Safe).
+
+---
+
+### 10. `OutOfMemoryError` (OOM)
+
+An **`OutOfMemoryError`** happens when the JVM runs out of memory to allocate new objects and the Garbage Collector (GC) cannot reclaim enough space to keep going.
+
+Notice it is an **`Error`**, not an `Exception`—meaning your application normally shouldn't try to catch and recover from it; instead, you must diagnose why memory is being exhausted.
+
+```mermaid
+flowchart TD
+    A["New Object Allocation"] --> B{"Enough Free Heap Space?"}
+    B -- Yes --> C["Allocate Object ✅"]
+    B -- No --> D["Trigger Garbage Collection (GC)"]
+    D --> E{"Did GC Free Enough Space?"}
+    E -- Yes --> C
+    E -- No --> F["java.lang.OutOfMemoryError 💥"]
+```
+
+---
+
+#### Common Root Causes
+
+- **Memory Leaks:** Objects are no longer needed by your logic, yet something still holds an active reference to them (e.g., unbounded `static` maps/caches, unclosed database connections, or forgotten `ThreadLocal` variables), blocking the Garbage Collector from cleaning them up.
+- **Large Object Allocations:** Loading massive datasets all at once—such as reading a 2GB CSV file into memory (`Files.readAllBytes()`) or fetching 500,000 database rows without pagination.
+- **Infinite Loops Accumulating Data:** Bugs that continuously append items to a list or buffer inside a runaway loop until heap space hits zero.
+- **Metaspace / Thread Exhaustion:** Loading too many dynamic classes (`OutOfMemoryError: Metaspace`) or spawning thousands of threads without a pool (`unable to create new native thread`).
+
+---
+
+#### How to Diagnose & Fix It
+
+| Step                           | Action                                                                      | Why It Helps                                                                                    |
+| ------------------------------ | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------- |
+| **1. Capture a Heap Dump**     | Run with `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=/tmp/dump.hprof` | Saves an exact snapshot of memory right at the moment of the crash so you can inspect it later. |
+| **2. Analyze Retained Memory** | Open the `.hprof` file in **Eclipse MAT** or **VisualVM**                   | Pinpoints the exact class or collection hogging the highest percentage of RAM.                  |
+| **3. Fix Leaks & Stream Data** | Bounded caches (Caffeine/Guava), `try-with-resources`, streaming/pagination | Eliminates runaway accumulation instead of masking the bug.                                     |
+| **4. Tune JVM Heap Size**      | Adjust `-Xms` (initial) and `-Xmx` (max), e.g., `-Xmx2g`                    | Gives legitimate high-traffic workloads the memory ceiling they actually require.               |
+
+---
+
+#### Quick Code Example: Streaming vs. Loading All
+
+```java
+// ❌ OOM RISK: Loads the entire huge file into memory at once
+List<String> allLines = Files.readAllLines(Path.of("10gb-server-logs.txt"));
+
+// ✅ MEMORY-SAFE: Streams line-by-line, keeping only one line in RAM at a time
+try (Stream<String> lines = Files.lines(Path.of("10gb-server-logs.txt"))) {
+    long errorCount = lines.filter(line -> line.contains("ERROR")).count();
+}
+
+```
+
+---
+
+#### Key Takeaway
+
+- Simply increasing `-Xmx` without investigating is like buying a bigger bucket for a leaking pipe—it only delays the crash. Always capture a heap dump first, find the retention root, and stream or paginate large payloads.
+
+---
+
+### 11. Java Streams API
+
+Think of a **Java Stream** like a factory assembly line: data flows from a source (like a `List`) through a series of transformation steps (`filter`, `map`) and comes out the other end in a final form (`toList`, `count`). Unlike collections, a stream doesn't store data—it processes data on the fly without mutating the original source.
+
+```mermaid
+flowchart LR
+    Source["Source<br/>(List / Set / Array)"] --> Inter["Intermediate Operations (Lazy)<br/>.filter() → .map() → .distinct()"]
+    Inter --> Term["Terminal Operation (Trigger)<br/>.toList() / .count() / .forEach()"]
+
+```
+
+---
+
+#### 3 Core Features
+
+- **Declarative / Functional Style:** You describe _what_ you want (filter active users, extract emails) using clean lambda expressions instead of writing messy nested `for` loops and temporary lists.
+- **Lazy Evaluation:** Intermediate operations (`filter`, `map`) do zero work when declared. Nothing actually runs until a **terminal operation** (`toList()`, `findFirst()`, `count()`) pulls the trigger—allowing Java to short-circuit and avoid unnecessary computation.
+- **Easy Parallel Processing:** Switching `.stream()` to `.parallelStream()` splits the workload across multiple CPU cores using the common `ForkJoinPool` under the hood.
+
+---
+
+#### Practical Examples
+
+```java
+// 1. Remove duplicate elements cleanly
+List<String> uniqueTags = tags.stream()
+    .distinct()
+    .toList(); // Java 16+ shorthand for .collect(Collectors.toList())
+
+// 2. Generate a range and skip specific numbers
+IntStream.range(1, 20)
+    .filter(n -> n != 5 && n != 10)
+    .forEach(System.out::println);
+
+// 3. Real-world backend pipeline: Filter -> Transform Entity to DTO -> Collect
+List<UserDTO> activeAdmins = users.stream()
+    .filter(user -> user.isActive() && user.hasRole("ADMIN"))
+    .map(user -> new UserDTO(user.getId(), user.getEmail()))
+    .toList();
+
+```
+
+---
+
+#### Real Project Use Cases
+
+- **Filtering API Responses:** Stripping out inactive, deleted, or unauthorized records before sending payloads to the client.
+- **Entity-to-DTO Mapping:** Converting database entities into lightweight response DTOs using `.map()`.
+- **Grouping & Aggregations:** Summarizing data in one pass—such as grouping orders by status (`Collectors.groupingBy()`) or summing invoice totals (`mapToDouble().sum()`).
+
+---
+
+#### Beginner Pitfalls to Avoid
+
+- **Streams are single-use:** Once a terminal operation runs, the stream is closed. Reusing it throws an `IllegalStateException`.
+- **Don't blindly use `.parallelStream()`:** Parallel streams add thread-splitting overhead and share the global `ForkJoinPool`. Only use them for heavy CPU-bound crunching on massive datasets—never for blocking database or HTTP calls.
+
+---
+
+### 12. Thread Safety, Deadlocks & Garbage Collection (GC)
+
+These three concepts cover how your Java application stays accurate under traffic, avoids freezing up, and cleans up its own memory automatically.
+
+```mermaid
+flowchart LR
+    subgraph Deadlock ["Deadlock Trap"]
+        direction LR
+        T1["Thread 1"] -- Holds --> LA["Lock A"]
+        T1 -. Waits for .-> LB["Lock B"]
+        T2["Thread 2"] -- Holds --> LB
+        T2 -. Waits for .-> LA
+    end
+
+```
+
+---
+
+#### 1. Thread Safety (Preventing Race Conditions)
+
+Code is **thread-safe** when multiple threads can run it simultaneously without corrupting shared data.
+
+- **Immutability:** The cleanest defense—if an object's state cannot change after creation (like `String` or Java `record`), multiple threads can read it safely without any locking.
+- **Thread-Safe Collections & Atomics:** Use built-in tools like `ConcurrentHashMap`, `CopyOnWriteArrayList`, or `AtomicInteger` instead of standard `ArrayList` or `HashMap`.
+- **Synchronization & Locks:** Use `synchronized` or `ReentrantLock` to guard critical sections where shared state must be updated.
+
+---
+
+#### 2. Avoiding Deadlocks
+
+A **deadlock** occurs when two or more threads wait forever for each other to release a lock (e.g., Thread 1 holds Lock A and waits for Lock B, while Thread 2 holds Lock B and waits for Lock A).
+
+- **Enforce Consistent Lock Ordering:** Always acquire locks in the exact same global order across every thread (e.g., always lock `Account A` before `Account B` based on ascending ID).
+
+- **Use Lock Timeouts:** Use `ReentrantLock.tryLock(timeout, TimeUnit)` instead of blocking indefinitely—if a lock isn't acquired in time, back off, release held locks, and retry.
+
+- **Avoid Nested Locks:** Keep locked sections small and avoid calling external methods while already holding a lock.
+
+---
+
+#### 3. Garbage Collection (GC)
+
+The **Garbage Collector** automatically tracks objects in Heap memory, identifies those no longer referenced by your running code, and frees up their space so you don't have to manage memory manually.
+
+```mermaid
+flowchart LR
+    New["New Object"] --> Eden["Young Gen: Eden"]
+    Eden -- "Survives Minor GC" --> Surv["Survivor Space (S0/S1)"]
+    Surv -- "Survives Multiple Cycles" --> Old["Old Gen (Tenured)<br/>Cleaned by Major/Full GC"]
+
+```
+
+- **GC Types:**
+  - **Minor GC:** Cleans the **Young Generation** (where brand-new objects land). Runs frequently and finishes very quickly since most objects die young.
+  - **Major / Full GC:** Cleans the **Old Generation** (long-lived objects) or the entire heap. Takes longer and can cause noticeable application pauses ("Stop-The-World").
+- **Popular GC Algorithms:**
+
+| Collector                         | How It Works                                                                                                             | Best Use Case                                                                             |
+| --------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------- |
+| **G1 GC** _(Garbage-First)_       | Splits the heap into small regions and prioritizes collecting regions with the most garbage first. Default since Java 9. | General-purpose backend services needing balanced throughput and predictable pause times. |
+| **ZGC** _(Z Garbage Collector)_   | Performs heavy GC work concurrently alongside running application threads, keeping pause times under **1 millisecond**.  | Ultra-low-latency APIs and massive heaps (up to terabytes) in Java 17/21+.                |
+| **CMS** _(Concurrent Mark Sweep)_ | Older low-pause collector that runs concurrently with app threads (deprecated in Java 9, removed in Java 14).            | Legacy systems still running on Java 8.                                                   |
+
+---
+
+#### Key Takeaway
+
+- Prevent race conditions with **immutability first** and locks second; prevent deadlocks by **acquiring locks in a fixed order**; and let **G1** (or **ZGC** for low latency) handle memory cleanup behind the scenes.
+
+---
+
+## Spring & Spring Boot
+
+### 13. Spring IoC Container
+
+Normally, if Class A needs Class B, Class A creates it directly using `new ClassB()`. That tightly couples your code together, making it painful to swap implementations or write unit tests.
+
+**Inversion of Control (IoC)** flips that responsibility around: instead of your code creating and managing objects, you hand that control over to the **Spring IoC Container** (`ApplicationContext`). Objects managed by Spring are called **Beans**.
+
+```mermaid
+flowchart LR
+    subgraph Traditional ["Without IoC (Tightly Coupled)"]
+        OS1["OrderService"] -- "new PaymentService()" --> PS1["PaymentService"]
+    end
+
+    subgraph SpringIoC ["With Spring IoC Container"]
+        Container["Spring ApplicationContext"]
+        OS2["OrderService Bean"]
+        PS2["PaymentService Bean"]
+        Container -- "1. Instantiates & configures" --> PS2
+        Container -- "2. Injects dependency" --> OS2
+    end
+```
+
+---
+
+#### How It Works
+
+- **Manages the Complete Bean Lifecycle:** When your app boots up, the container scans your classes, instantiates the beans, injects their dependencies, runs any initialization hooks (`@PostConstruct`), and cleanly destroys them (`@PreDestroy`) on shutdown.
+- **Dependency Injection (DI):** DI is the mechanism Spring uses to achieve IoC—automatically wiring required dependencies into a class via its constructor, setter, or fields.
+- **Zero Manual Plumbing:** You focus strictly on business logic while Spring wires the object graph together behind the scenes.
+
+---
+
+#### Code Example: Constructor Injection (Recommended)
+
+```java
+@Service
+public class PaymentService {
+    public void processPayment(double amount) {
+        System.out.println("Processing $" + amount);
+    }
+}
+
+@Service
+public class OrderService {
+    private final PaymentService paymentService;
+
+    // Spring automatically finds the PaymentService bean and passes it in!
+    // (@Autowired is optional when there is only one constructor)
+    public OrderService(PaymentService paymentService) {
+        this.paymentService = paymentService;
+    }
+
+    public void placeOrder(double total) {
+        paymentService.processPayment(total);
+    }
+}
+
+```
+
+---
+
+#### Quick Takeaway
+
+- **IoC** is the overarching principle ("don't call us, we'll call you"); **DI** is the specific pattern Spring uses to supply dependencies to your classes.
+- Always prefer **constructor injection** with `private final` fields—it guarantees required dependencies are never `null` and makes unit testing trivial without needing Spring running.
+
+---
+
+### 14. `@Component` vs `@Service` vs `@Repository`
+
+During component scanning, Spring looks for classes annotated with stereotypes to automatically register them as **Beans** inside the IoC Container.
+
+Under the hood, `@Service` and `@Repository` are simply specialized versions of `@Component`—they exist to clearly communicate each class's architectural role and unlock layer-specific features.
+
+```mermaid
+flowchart TD
+    C["@Component<br/>(Generic Spring Bean)"] --> S["@Service<br/>(Business Logic Layer)"]
+    C --> R["@Repository<br/>(Data Access Layer + Exception Translation)"]
+    C --> Ctrl["@Controller / @RestController<br/>(Web / API Layer)"]
+
+```
+
+---
+
+#### Quick Comparison Table
+
+| Annotation        | Architectural Layer                                           | Extra Capabilities                                                                                                                                                                                |
+| ----------------- | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **`@Component`**  | **Any / Utility** (e.g., helpers, mappers, custom validators) | Base stereotype; registers the class as a generic Spring bean.                                                                                                                                    |
+| **`@Service`**    | **Business Logic Layer**                                      | Currently adds no extra runtime behavior over `@Component`, but signals business intent and serves as a clean target for AOP (e.g., logging or metrics).                                          |
+| **`@Repository`** | **Persistence / Database Layer**                              | **Automatic Exception Translation:** Catches raw, vendor-specific database exceptions (like `SQLException`) and translates them into Spring's unified, unchecked `DataAccessException` hierarchy. |
+
+---
+
+#### Why Exception Translation in `@Repository` Matters
+
+Different databases throw different low-level error codes when something goes wrong (e.g., a unique constraint violation in PostgreSQL vs. Oracle).
+
+Because `@Repository` wraps your data-access class with a persistence exception translation proxy:
+
+- Your service layer isn't tightly coupled to JDBC, Hibernate, or specific SQL vendor errors.
+- You can handle consistent Spring exceptions like `DataIntegrityViolationException` cleanly across your entire application.
+
+---
+
+#### Practical Code Pattern
+
+```java
+// 1. Utility / Generic helper
+@Component
+public class CurrencyFormatter {
+    public String formatAud(BigDecimal amount) {
+        return "$" + amount.setScale(2, RoundingMode.HALF_UP);
+    }
+}
+
+// 2. Business rules & orchestration
+@Service
+public class InvoiceService {
+    private final InvoiceRepository repository;
+    private final CurrencyFormatter formatter;
+
+    public InvoiceService(InvoiceRepository repository, CurrencyFormatter formatter) {
+        this.repository = repository;
+        this.formatter = formatter;
+    }
+    // Business logic...
+}
+
+// 3. Database operations (gets automatic exception translation)
+@Repository
+public class InvoiceRepository {
+    // Low-level JDBC or EntityManager queries...
+}
+
+```
+
+---
+
+#### Quick Takeaway
+
+- Use **`@Repository`** for database classes (to get automatic exception translation), **`@Service`** for business logic, and **`@Component`** for general-purpose utilities that don't fit cleanly into those layers.
+
+---
+
+### 15. Bean Scopes
+
+A **Bean Scope** controls how long a Spring bean lives and how many instances of it the Spring IoC Container creates.
+
+By default, Spring creates **one single shared instance** of every bean for the entire application, which works great for stateless services—but you can change this behavior when you need fresh instances per request, user, or call.
+
+```mermaid
+flowchart TD
+    Container["Spring IoC Container"] --> S["Singleton (Default)<br/>1 instance shared across entire app"]
+    Container --> P["Prototype<br/>Brand-new instance every time it's requested"]
+
+    subgraph Web ["Web Application Scopes"]
+        R["Request<br/>1 instance per HTTP request"]
+        Sess["Session<br/>1 instance per user HTTP session"]
+    end
+    Container --> Web
+```
+
+---
+
+#### The 4 Core Bean Scopes
+
+| Scope                       | Lifecycle & Instance Count                                                                                                                 | Best Use Case                                                                                   |
+| --------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------ | ----------------------------------------------------------------------------------------------- |
+| **`singleton`** _(Default)_ | **1 shared instance** per Spring `ApplicationContext`. Created at startup (unless `@Lazy`) and destroyed on shutdown.                      | Stateless beans like `@Service`, `@Repository`, and `@RestController`.                          |
+| **`prototype`**             | **New instance every time** the bean is injected or requested via `getBean()`. Spring creates it, then hands off lifecycle responsibility. | Stateful objects, builders, or non-thread-safe helpers where shared state would cause bugs.     |
+| **`request`** _(Web-only)_  | **1 instance per HTTP request**. Created when an HTTP request arrives and destroyed once the response is sent.                             | Request-specific metadata (e.g., correlation IDs, parsed auth context, per-request audit logs). |
+| **`session`** _(Web-only)_  | **1 instance per user HTTP session**. Lives as long as the user's session stays active.                                                    | User-specific session state (e.g., shopping carts or user preferences in stateful web apps).    |
+
+---
+
+#### Code Example: Declaring Scopes
+
+```java
+// 1. Default Singleton (no @Scope annotation needed)
+@Service
+public class TaxCalculatorService {
+    // Must stay stateless! Shared by all threads concurrently.
+}
+
+// 2. Prototype: Fresh instance every time it is injected
+@Component
+@Scope(ConfigurableBeanFactory.SCOPE_PROTOTYPE)
+public class ReportBuilder {
+    private final List<String> rows = new ArrayList<>(); // Safe to hold state per builder
+}
+
+// 3. Request Scope (Web apps): Fresh instance per incoming HTTP call
+@Component
+@RequestScope // Shorthand for @Scope(value = WebApplicationContext.SCOPE_REQUEST, proxyMode = ScopedProxyMode.TARGET_CLASS)
+public class RequestTraceContext {
+    private final String traceId = UUID.randomUUID().toString();
+}
+```
+
+---
+
+#### Two Crucial Beginner Traps
+
+- **Never store mutable user state in a `singleton` bean:** Because every HTTP request thread shares that single instance, storing fields like `private User currentUser;` on a `@Service` causes race conditions and data leaks between users.
+- **Injecting a `prototype` or `request` bean into a `singleton`:** Since a singleton is wired only once at startup, injecting a `prototype` bean directly gives the singleton the _same_ prototype instance forever—unless you use `@Lookup`, `ObjectProvider<T>`, or scoped proxies (`@RequestScope` handles this automatically).
+
+---
+
+### 16. Spring Boot Auto-Configuration
+
+In classic Spring, setting up a web app with a database meant writing dozens of lines of XML or `@Bean` boilerplate just to configure a `DispatcherServlet`, `DataSource`, and `TransactionManager`.
+
+**Spring Boot Auto-Configuration** eliminates that boilerplate by inspecting what libraries you added to your project and automatically wiring up sensible defaults for you.
+
+```mermaid
+flowchart TD
+    Boot["@SpringBootApplication<br/>(includes @EnableAutoConfiguration)"] --> Scan["Scans AutoConfiguration.imports<br/>inside spring-boot-autoconfigure.jar"]
+    Scan --> Check{"Evaluates @Conditional Rules"}
+
+    Check -- "1. Is library on Classpath?<br/>(@ConditionalOnClass)" --> Step2{"2. Did user define their own bean?<br/>(@ConditionalOnMissingBean)"}
+    Step2 -- "No (User didn't override)" --> Create["Creates & Configures Default Bean ✅"]
+    Step2 -- "Yes (Custom bean exists)" --> Skip["Backs off & lets user's bean win ⏭️"]
+
+```
+
+---
+
+#### How It Works Under the Hood
+
+1. **Triggered by `@EnableAutoConfiguration`:** This annotation (bundled inside `@SpringBootApplication`) tells Spring Boot to start guessing and configuring beans based on your environment.
+2. **Reads Candidate Configurations:** On startup, Spring Boot loads a list of pre-built configuration classes from `META-INF/spring/org.springframework.boot.autoconfigure.AutoConfiguration.imports`.
+3. **Evaluates Smart `@Conditional` Annotations:** Each auto-configuration class only activates if specific conditions pass:
+   - **`@ConditionalOnClass`:** Checks your **classpath**. For example, if `HikariDataSource` and a PostgreSQL driver are on the classpath, Spring automatically sets up a connection pool.
+   - **`@ConditionalOnMissingBean`:** Checks if **you already wrote your own bean**. If you define a custom `DataSource` or `ObjectMapper`, Spring Boot politely steps aside and uses yours instead.
+   - **`@ConditionalOnProperty`:** Checks your `application.properties` / `application.yml` flags (e.g., enabling or disabling features via config).
+
+---
+
+#### Practical Example: What Happens When You Add `spring-boot-starter-web`?
+
+```java
+@SpringBootApplication // Combines @Configuration + @EnableAutoConfiguration + @ComponentScan
+public class MyApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(MyApplication.class, args);
+    }
+}
+
+```
+
+Simply having `spring-boot-starter-web` on the classpath triggers `DispatcherServletAutoConfiguration` and `EmbeddedWebServerFactoryCustomizerAutoConfiguration`—automatically spinning up an embedded Tomcat server on port `8080` and configuring JSON serialization (Jackson) without a single line of setup code.
+
+---
+
+#### Pro Debugging Tip
+
+- Want to see exactly _why_ Spring Boot configured (or skipped) a specific bean? Start your app with `--debug` (or set `debug=true` in `application.properties`) to print the **Conditions Evaluation Report** in your console.
+
+---
+
+### 17. Spring Boot Starters
+
+Before Spring Boot, building a REST API with database access meant manually hunting down 10+ Maven or Gradle dependencies—and praying their versions didn't clash at runtime (`NoSuchMethodError` or `ClassNotFoundException`).
+
+**Spring Boot Starters** are curated, one-stop dependency descriptors that bundle everything you need for a specific capability with tested, compatible versions already locked in.
+
+```mermaid
+flowchart TD
+    Starter["spring-boot-starter-web<br/>(Single Dependency in pom.xml)"] --> Web["spring-web & spring-webmvc"]
+    Starter --> Tomcat["spring-boot-starter-tomcat<br/>(Embedded Server)"]
+    Starter --> Jackson["jackson-databind<br/>(JSON Serialization)"]
+    Starter --> Logging["spring-boot-starter-logging<br/>(Logback + SLF4J)"]
+
+```
+
+---
+
+#### Common Starters You Will Use Daily
+
+| Starter Name                       | What It Bundles Under the Hood                                                | When to Use It                                                             |
+| ---------------------------------- | ----------------------------------------------------------------------------- | -------------------------------------------------------------------------- |
+| **`spring-boot-starter-web`**      | Spring MVC, embedded Tomcat server, Jackson (JSON), and validation basics     | Building RESTful APIs or web applications.                                 |
+| **`spring-boot-starter-data-jpa`** | Spring Data JPA, Hibernate ORM, and JDBC connection pooling (HikariCP)        | Connecting to relational databases (PostgreSQL, MySQL) using repositories. |
+| **`spring-boot-starter-security`** | Spring Security filter chains, password encoders, and authentication plumbing | Adding login flows, JWT validation, or role-based endpoint protection.     |
+| **`spring-boot-starter-test`**     | JUnit 5, Mockito, AssertJ, and Spring Test utilities                          | Writing unit and integration tests (included by default in new projects).  |
+| **`spring-boot-starter-actuator`** | Production health checks (`/actuator/health`), metrics, and environment info  | Monitoring application health in Docker, Kubernetes, or AWS.               |
+
+---
+
+#### How It Looks in `pom.xml`
+
+Notice you don't even need to specify a `<version>` tag—Spring Boot's parent BOM (_Bill of Materials_) automatically resolves compatible versions across every starter:
+
+```xml
+<dependencies>
+    <!-- Sets up REST APIs + Embedded Tomcat + Jackson JSON -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-web</artifactId>
+    </dependency>
+
+    <!-- Sets up Hibernate + Spring Data Repositories -->
+    <dependency>
+        <groupId>org.springframework.boot</groupId>
+        <artifactId>spring-boot-starter-data-jpa</artifactId>
+    </dependency>
+</dependencies>
+
+```
+
+---
+
+#### Naming Convention Rule to Remember
+
+- **Official Spring Boot starters** always start with `spring-boot-starter-*` (e.g., `spring-boot-starter-web`).
+- **Third-party / community starters** follow `*-spring-boot-starter` (e.g., `mybatis-spring-boot-starter`), helping you immediately tell official Spring packages apart from external libraries.
+
+---
+
+### 18. Global Exception Handler
+
+Without a centralized error handler, every controller method ends up cluttered with repetitive `try/catch` blocks—or worse, raw Java stack traces leak straight to the API client when something breaks.
+
+Spring Boot solves this with **`@RestControllerAdvice`** and **`@ExceptionHandler`**, acting like a global safety net that intercepts exceptions thrown anywhere in your controllers and converts them into clean, consistent HTTP responses.
+
+```mermaid
+flowchart LR
+    Req["HTTP Request"] --> Ctrl["@RestController"]
+    Ctrl -- "Throws ResourceNotFoundException" --> Advice["@RestControllerAdvice<br/>(GlobalExceptionHandler)"]
+    Advice -- "Matches @ExceptionHandler" --> Resp["Clean JSON Error Response<br/>(HTTP 404 / 400 / 500)"]
+
+```
+
+---
+
+#### How It Works
+
+- **`@RestControllerAdvice`:** Combines `@ControllerAdvice` + `@ResponseBody`. It watches all controllers across your application and automatically serializes returned error objects into JSON.
+- **`@ExceptionHandler(SomeException.class)`:** Marks a method to catch a specific exception type (and its subclasses). Spring always picks the **most specific** exception handler first before falling back to generic `Exception.class`.
+- **Standardized Error Format (`ProblemDetail`):** Introduced in Spring Boot 3 (RFC 7807/9457), `ProblemDetail` gives you a standard, industry-recognized JSON error structure out of the box without writing custom error DTOs.
+
+---
+
+#### Production-Ready Code Example
+
+```java
+import org.springframework.http.HttpStatus;
+import org.springframework.http.ProblemDetail;
+import org.springframework.web.bind.MethodArgumentNotValidException;
+import org.springframework.web.bind.annotation.ExceptionHandler;
+import org.springframework.web.bind.annotation.RestControllerAdvice;
+
+@RestControllerAdvice
+public class GlobalExceptionHandler {
+
+    // 1. Specific business exception -> 404 Not Found
+    @ExceptionHandler(UserNotFoundException.class)
+    public ProblemDetail handleUserNotFound(UserNotFoundException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.NOT_FOUND, ex.getMessage());
+        problem.setTitle("User Not Found");
+        return problem;
+    }
+
+    // 2. Validation errors (@Valid) -> 400 Bad Request
+    @ExceptionHandler(MethodArgumentNotValidException.class)
+    public ProblemDetail handleValidationErrors(MethodArgumentNotValidException ex) {
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(HttpStatus.BAD_REQUEST, "Invalid request payload");
+        problem.setTitle("Validation Failed");
+        return problem;
+    }
+
+    // 3. Catch-all fallback -> 500 Internal Server Error
+    @ExceptionHandler(Exception.class)
+    public ProblemDetail handleUnexpectedError(Exception ex) {
+        // Log the real stack trace internally, never expose raw internal details to clients!
+        ProblemDetail problem = ProblemDetail.forStatusAndDetail(
+            HttpStatus.INTERNAL_SERVER_ERROR,
+            "An unexpected error occurred. Please try again later."
+        );
+        problem.setTitle("Internal Server Error");
+        return problem;
+    }
+}
+```
+
+---
+
+#### Key Takeaways
+
+- **Separation of Concerns:** Controllers stay focused strictly on the happy path; error formatting lives in one place.
+- **Security First:** Never return raw `ex.getMessage()` on generic `500` errors in production—database or SQL exceptions might accidentally expose table names, queries, or internal architecture to attackers.
+
+---
+
+### 19. AOP (Aspect-Oriented Programming)
+
+In any backend app, certain tasks—like logging execution times, checking user permissions, or managing database transactions—are needed across dozens of different classes. Repeating that boilerplate inside every method clutters your business logic.
+
+**Aspect-Oriented Programming (AOP)** lets you isolate these **cross-cutting concerns** into a single reusable module (called an **Aspect**) and automatically weave them around your methods without touching their source code.
+
+```mermaid
+flowchart LR
+    Caller["Caller"] --> Proxy["Spring AOP Proxy"]
+
+    subgraph Aspect ["Aspect (Cross-Cutting Logic)"]
+        Before["@Before: Log request / Start DB Transaction"]
+        After["@After: Log duration / Commit or Rollback"]
+    end
+
+    Proxy --> Before
+    Before --> Target["Target Service Method<br/>(Pure Business Logic)"]
+    Target --> After
+    After --> Caller
+```
+
+---
+
+#### Core AOP Terminology (Made Simple)
+
+- **Aspect:** The class containing the shared behavior (e.g., `LoggingAspect`).
+- **Advice:** _What_ action to take and _when_ (`@Before`, `@After`, `@AfterReturning`, `@AfterThrowing`, or `@Around`).
+- **Pointcut:** _Where_ to apply the advice—an expression matching specific methods, packages, or annotations.
+- **Proxy:** The wrapper object Spring dynamically creates around your bean to intercept method calls and run the Aspect.
+
+---
+
+#### Top Real-World Use Cases
+
+- **Transaction Management (`@Transactional`):** Spring opens a database transaction before your service method runs, commits it if the method succeeds, and automatically rolls it back if an unchecked exception is thrown.
+
+- **Security (`@PreAuthorize`):** Intercepts method calls to verify user roles or permissions before letting execution proceed.
+
+- **Logging & Performance Monitoring:** Automatically logs method entry/exit, parameters, and execution latency across all service or controller endpoints.
+
+- **Caching & Retries (`@Cacheable`, `@Retryable`):** Returns cached results or retries transient network failures transparently.
+
+---
+
+#### Quick Code Example: Execution Timer Aspect
+
+```java
+@Aspect
+@Component
+public class ExecutionTimeAspect {
+
+    private static final Logger log = LoggerFactory.getLogger(ExecutionTimeAspect.class);
+
+    // Intercepts every method inside the service package
+    @Around("execution(* com.example.app.service.*.*(..))")
+    public Object measureExecutionTime(ProceedingJoinPoint joinPoint) throws Throwable {
+        long start = System.currentTimeMillis();
+
+        // Executes the actual target method
+        Object result = joinPoint.proceed();
+
+        long elapsed = System.currentTimeMillis() - start;
+        log.info("{} executed in {} ms", joinPoint.getSignature().toShortString(), elapsed);
+
+        return result;
+    }
+}
+
+```
+
+---
+
+#### Beginner Pitfall to Watch Out For (Self-Invocation)
+
+- Because Spring AOP works using **dynamic proxies**, calling a method _inside the same class_ (`this.saveOrder()`) bypasses the proxy completely—meaning annotations like `@Transactional` or `@Cacheable` on that internal method will silently be ignored. Always invoke proxied methods from an external bean!
+
+---
+
+### 20. `WebClient` vs `RestTemplate`
+
+When your Spring Boot service needs to talk to an external HTTP API (like a payment gateway or another microservice), you need an HTTP client. Spring offers two main options: the classic **`RestTemplate`** and the modern **`WebClient`**.
+
+```mermaid
+flowchart TD
+    subgraph RestTemplate ["RestTemplate (Blocking Thread-per-Request)"]
+        direction LR
+        T1["Request Thread"] -- "1. Sends HTTP call" --> API1["External API"]
+        T1 -. "2. Thread sits IDLE waiting..." .-> API1
+        API1 -- "3. Response arrives" --> T1
+    end
+
+    subgraph WebClient ["WebClient (Non-Blocking Event Loop)"]
+        direction LR
+        EL["Event Loop Thread"] -- "1. Fires HTTP call" --> API2["External API"]
+        EL -- "2. Immediately handles other requests!" --> Other["Other Incoming Work"]
+        API2 -. "3. Callback triggers when ready" .-> EL
+    end
+
+```
+
+---
+
+#### Feature Comparison
+
+| Feature                      | `RestTemplate`                                                                           | `WebClient`                                                                                  |
+| ---------------------------- | ---------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| **Execution Model**          | **Blocking (Synchronous)** — holds the current thread hostage until the response arrives | **Non-Blocking (Asynchronous)** — frees the thread immediately while waiting for I/O         |
+| **Throughput & Performance** | **Lower under heavy load** — high concurrency can exhaust your server's thread pool      | **Higher scalability** — handles thousands of concurrent calls with a tiny number of threads |
+| **Reactive Support**         | **No** (built on traditional Java Servlet API)                                           | **Yes** (built on Spring WebFlux / Project Reactor using `Mono` and `Flux`)                  |
+| **Maintenance Status**       | **Maintenance mode** (no new features added since Spring 5)                              | **Actively developed** (Spring's official replacement)                                       |
+
+---
+
+#### Code Example: Side-by-Side
+
+```java
+// 1. RestTemplate: Simple, linear, blocking
+RestTemplate restTemplate = new RestTemplate();
+UserDto user = restTemplate.getForObject("https://api.example.com/users/1", UserDto.class);
+// Execution pauses right here until the network call finishes!
+
+// 2. WebClient: Fluent, reactive, non-blocking
+WebClient webClient = WebClient.create("https://api.example.com");
+
+// Non-blocking pipeline (nothing runs until subscribed or returned from a WebFlux controller)
+Mono<UserDto> userMono = webClient.get()
+    .uri("/users/{id}", 1)
+    .retrieve()
+    .bodyToMono(UserDto.class);
+
+// Note: You CAN still call .block() on WebClient inside traditional MVC apps if needed:
+UserDto blockingUser = userMono.block();
+
+```
+
+---
+
+#### Modern Spring Note: What About `RestClient`?
+
+- **Spring Framework 6.1 / Spring Boot 3.2+** introduced **`RestClient`**, which gives you `WebClient`'s modern fluent API (`.get().uri(...).retrieve().body(...)`) while staying **synchronous/blocking** under the hood.
+- **Rule of Thumb:**
+  - Building a **Reactive (WebFlux)** or high-concurrency I/O app? Use **`WebClient`**.
+  - Building a standard synchronous **Spring MVC** app (especially with Java 21+ Virtual Threads)? Use **`RestClient`** (or `WebClient`) instead of legacy `RestTemplate`.
