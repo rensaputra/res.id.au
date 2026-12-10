@@ -1420,3 +1420,197 @@ UserDto blockingUser = userMono.block();
 - **Rule of Thumb:**
   - Building a **Reactive (WebFlux)** or high-concurrency I/O app? Use **`WebClient`**.
   - Building a standard synchronous **Spring MVC** app (especially with Java 21+ Virtual Threads)? Use **`RestClient`** (or `WebClient`) instead of legacy `RestTemplate`.
+
+---
+
+### 21. JWT + Spring Security
+
+In traditional session-based authentication, the server stores a session ID in memory or Redis for every logged-in user—which makes horizontal scaling harder across multiple microservice instances.
+
+**JWT (JSON Web Token)** enables **stateless authentication**: instead of storing sessions on the server, the server hands the client a cryptographically signed token containing the user's identity and roles, which the client sends back with every API call.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    actor Client
+    participant Auth as AuthController
+    participant Filter as JwtAuthFilter
+    participant SecCtx as SecurityContextHolder
+    participant API as Protected Controller
+
+    Client->>Auth: POST /login (username + password)
+    Auth-->>Client: 200 OK + Signed JWT Token
+
+    Note over Client,API: Subsequent Protected Request
+    Client->>Filter: GET /api/orders<br/>Authorization: Bearer <token>
+    Filter->>Filter: Verify signature & expiration
+    Filter->>SecCtx: Set Authentication object
+    Filter->>API: Forward request
+    API-->>Client: 200 OK (Orders data)
+
+```
+
+---
+
+#### Step-by-Step Request Flow
+
+1. **User Login (`POST /login`):** The user submits credentials. Spring's `AuthenticationManager` verifies them against the database.
+2. **Generate JWT:** Once verified, the server creates a signed JWT containing claims (like `sub` for username, `roles`, and `exp` expiration time) and returns it to the client.
+3. **Send Token in Header:** For future requests, the client attaches the token in the HTTP header: `Authorization: Bearer <your-jwt-token>`.
+4. **Validate Token in Filter:** Before hitting your controller, a custom `OncePerRequestFilter` intercepts the request, validates the token's signature and expiration, and loads the user's identity into Spring's `SecurityContextHolder`.
+
+---
+
+#### Anatomy of a JWT (`Header.Payload.Signature`)
+
+A JWT is simply three Base64URL-encoded JSON strings separated by dots:
+
+- **Header:** Hashing algorithm and token type (e.g., `HS256` or `RS256`, `JWT`).
+- **Payload (Claims):** User data like `sub` (user ID/email), `roles`, `iat` (issued at), and `exp` (expiration). **Never store passwords or secrets here—anyone can decode Base64!**
+- **Signature:** Cryptographic hash combining the Header, Payload, and your server's **secret key**—proving the token wasn't tampered with.
+
+---
+
+#### Minimal Filter Pattern in Spring Security
+
+```java
+@Component
+public class JwtAuthenticationFilter extends OncePerRequestFilter {
+
+    private final JwtService jwtService;
+
+    public JwtAuthenticationFilter(JwtService jwtService) {
+        this.jwtService = jwtService;
+    }
+
+    @Override
+    protected void doFilterInternal(
+            HttpServletRequest request,
+            HttpServletResponse response,
+            FilterChain filterChain) throws ServletException, IOException {
+
+        String authHeader = request.getHeader("Authorization");
+
+        // 1. Skip if no Bearer token is present
+        if (authHeader == null || !authHeader.startsWith("Bearer ")) {
+            filterChain.doFilter(request, response);
+            return;
+        }
+
+        // 2. Extract and validate token
+        String token = authHeader.substring(7);
+        if (jwtService.isTokenValid(token) && SecurityContextHolder.getContext().getAuthentication() == null) {
+            String username = jwtService.extractUsername(token);
+            var authorities = jwtService.extractRoles(token);
+
+            // 3. Tell Spring Security this user is authenticated for this request
+            var authToken = new UsernamePasswordAuthenticationToken(username, null, authorities);
+            SecurityContextHolder.getContext().setAuthentication(authToken);
+        }
+
+        filterChain.doFilter(request, response);
+    }
+}
+
+```
+
+---
+
+#### Key Takeaways
+
+- **Stateless Session Policy:** Always configure `SessionCreationPolicy.STATELESS` in your `SecurityFilterChain` so Spring Security doesn't create HTTP sessions behind your back.
+- **Keep Expiry Short:** Because JWTs are self-contained, you can't easily "delete" a leaked JWT from a server session store—keep access token lifetimes short (e.g., 15 minutes) and pair them with refresh tokens.
+
+---
+
+### 22. Profiles for Environments
+
+Your application shouldn't use the exact same settings on your local laptop as it does in production. Locally, you want verbose debug logs and a local database; in production, you need hardened security, connection pooling, and real cloud endpoints.
+
+**Spring Profiles** let you group configuration properties and beans by environment (`dev`, `test`, `prod`) and switch between them cleanly without touching a single line of Java code.
+
+```mermaid
+flowchart TD
+    Base["application.yml / .properties<br/>(Shared defaults across all environments)"] --> Active{"spring.profiles.active=?"}
+
+    Active -- "dev" --> Dev["application-dev.yml<br/>Local DB, Debug Logs, Mock Services"]
+    Active -- "test" --> Test["application-test.yml<br/>In-Memory H2 / Testcontainers"]
+    Active -- "prod" --> Prod["application-prod.yml<br/>RDS/Prod DB, Strict Security, Warn Logs"]
+
+```
+
+---
+
+#### How Configuration Layering Works
+
+Spring Boot always loads your base `application.properties` (or `application.yml`) first, then overlays the active profile file `application-{profile}.properties` on top—overriding any matching keys.
+
+| Environment | Typical File                  | Common Settings                                                                              |
+| ----------- | ----------------------------- | -------------------------------------------------------------------------------------------- |
+| **`dev`**   | `application-dev.properties`  | `localhost` database, `spring.jpa.show-sql=true`, verbose `DEBUG` logging, relaxed CORS.     |
+| **`test`**  | `application-test.properties` | Ephemeral H2 in-memory DB or Testcontainers, disabled external email/payment clients.        |
+| **`prod`**  | `application-prod.properties` | Environment variables (`${DB_URL}`) for secrets, `WARN`/`INFO` logging, disabled Swagger UI. |
+
+---
+
+#### 3 Ways to Activate a Profile
+
+1. **In `application.properties` (Good for local default):**
+
+```properties
+spring.profiles.active=dev
+
+```
+
+2. **Command-Line Argument (Great for JAR deployments):**
+
+```bash
+java -jar app.jar --spring.profiles.active=prod
+
+```
+
+3. **Environment Variable (Standard for Docker, Kubernetes & AWS):**
+
+```bash
+export SPRING_PROFILES_ACTIVE=prod
+
+```
+
+---
+
+#### Conditional Beans with `@Profile`
+
+Beyond properties files, you can also tell Spring to only load specific Java beans when a given profile is active—super handy for swapping real external services with local mocks:
+
+```java
+public interface EmailSender {
+    void send(String to, String body);
+}
+
+// Loaded ONLY when 'dev' or 'test' is active
+@Service
+@Profile({"dev", "test"})
+public class MockEmailSender implements EmailSender {
+    @Override
+    public void send(String to, String body) {
+        System.out.println("[MOCK EMAIL] To: " + to + " | Body: " + body);
+    }
+}
+
+// Loaded ONLY when 'prod' is active
+@Service
+@Profile("prod")
+public class SesEmailSender implements EmailSender {
+    @Override
+    public void send(String to, String body) {
+        // Real AWS SES API integration...
+    }
+}
+
+```
+
+---
+
+#### Security Best Practice
+
+- **Never hardcode production passwords or API keys** inside `application-prod.properties` and commit them to Git. Instead, reference environment variables or a secrets manager (e.g., `spring.datasource.password=${DB_PASSWORD}`) so sensitive credentials stay out of your repository.
