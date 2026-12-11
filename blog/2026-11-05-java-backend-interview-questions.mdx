@@ -1614,3 +1614,815 @@ public class SesEmailSender implements EmailSender {
 #### Security Best Practice
 
 - **Never hardcode production passwords or API keys** inside `application-prod.properties` and commit them to Git. Instead, reference environment variables or a secrets manager (e.g., `spring.datasource.password=${DB_PASSWORD}`) so sensitive credentials stay out of your repository.
+
+---
+
+## JPA, Hibernate & SQL
+
+### 23. `persist()` vs `merge()` vs `save()`
+
+In JPA and Hibernate, an entity moves through different lifecycle states: **Transient** (brand-new Java object in memory), **Managed** (tracked by the current persistence context/session), and **Detached** (exists in the database, but no longer tracked because its transaction/session closed).
+
+Choosing between `persist()`, `merge()`, and `save()` comes down to which state your entity is in—and whether you are sticking to standard JPA or Hibernate-specific APIs.
+
+```mermaid
+flowchart TD
+    New["New / Transient Entity<br/>(Never saved to DB)"] -- "em.persist(entity)<br/>(Standard JPA)" --> Managed["Managed Entity<br/>(Tracked in Persistence Context)"]
+    Detached["Detached Entity<br/>(Session closed / existing ID)"] -- "T managed = em.merge(entity)<br/>(Standard JPA)" --> Managed
+    New -- "session.save(entity)<br/>(Legacy Hibernate)" --> Managed
+
+```
+
+---
+
+#### Quick Comparison Table
+
+| Method          | Origin / Standard                  | What It Does                                                                                               | Return Type                                  | Behavior on Existing / Detached Entity                                                                           |
+| --------------- | ---------------------------------- | ---------------------------------------------------------------------------------------------------------- | -------------------------------------------- | ---------------------------------------------------------------------------------------------------------------- |
+| **`persist()`** | **JPA Standard** (`EntityManager`) | Takes a brand-new (transient) entity and makes it managed so it gets inserted on flush/commit.             | `void` (modifies the passed object directly) | Throws `EntityExistsException` or `PersistentObjectException` if the entity already has a persistent ID.         |
+| **`merge()`**   | **JPA Standard** (`EntityManager`) | Copies state from a **detached** entity onto a managed instance (fetching from DB if needed) to update it. | `T` (returns the **managed copy**)           | Safely updates existing rows—or inserts a new row if no matching ID exists in the DB.                            |
+| **`save()`**    | **Hibernate-Specific** (`Session`) | Legacy Hibernate method that inserts a new entity and immediately returns its generated primary key.       | `Serializable` (the generated ID)            | Throws an exception on detached entities (Hibernate also had `saveOrUpdate()`, both deprecated in Hibernate 6+). |
+
+---
+
+#### Code Example: The Crucial `merge()` Trap
+
+A classic beginner bug is calling `em.merge(user)` and continuing to modify the _original_ `user` reference instead of the _returned_ managed instance:
+
+```java
+// 1. persist(): Brand new entity
+User newUser = new User("Rendy");
+entityManager.persist(newUser);
+newUser.setEmail("rendy@example.com"); // ✅ Tracked! Will be saved on commit.
+
+// 2. merge(): Updating a detached entity (e.g., from an API DTO)
+User detachedUser = new User(101L, "Rendy Updated");
+User managedUser = entityManager.merge(detachedUser);
+
+detachedUser.setEmail("ignored@example.com"); // ❌ NOT tracked! Original object stays detached.
+managedUser.setEmail("saved@example.com");    // ✅ Tracked! Always use the returned object.
+
+```
+
+---
+
+#### What About Spring Data JPA's `repository.save()`?
+
+Don't confuse Hibernate's `session.save()` with Spring Data JPA's **`JpaRepository.save(entity)`**:
+
+- Under the hood, Spring Data JPA's `SimpleJpaRepository.save()` inspects whether the entity is new (`entityInformation.isNew(entity)`):
+- If **new** (e.g., `id == null`), it calls **`entityManager.persist(entity)`**.
+- If **existing** (e.g., `id != null`), it calls **`entityManager.merge(entity)`**.
+
+---
+
+#### Key Takeaways
+
+- **Stick to JPA standards (`persist` / `merge`)** over Hibernate's legacy `session.save()` (which was deprecated in Hibernate 6 in favor of `persist()`).
+- **Always reassign the result of `merge()`** (`entity = em.merge(entity)`) so any subsequent changes stay attached to the active transaction.
+
+---
+
+### 24. Lazy vs Eager Loading
+
+When you fetch an entity from the database (like an `Order`), that entity often has relationships with other tables (like a list of `OrderItem`s or a `Customer`). **Fetch Types** tell Hibernate _when_ to pull those related records from the database:
+
+- **Lazy Loading (`FetchType.LAZY`):** Holds off on querying related data until your code explicitly accesses that getter/collection.
+- **Eager Loading (`FetchType.EAGER`):** Pulls the parent entity _and_ all its related records immediately in the initial query.
+
+```mermaid
+flowchart TD
+    Query["orderRepository.findById(1L)"] --> Fetch{"FetchType?"}
+
+    Fetch -- "LAZY (Default for @OneToMany)" --> Lazy1["1. Executes: SELECT * FROM orders WHERE id = 1<br/>2. Wraps items in a Hibernate Proxy"]
+    Lazy1 -- "Later: order.getItems().size()" --> Lazy2["3. Fires 2nd query: SELECT * FROM order_items WHERE order_id = 1"]
+
+    Fetch -- "EAGER (Default for @ManyToOne)" --> Eager["1. Executes JOIN or immediate 2nd SELECT<br/>Fetches Order + all OrderItems right away"]
+
+```
+
+---
+
+#### Quick Comparison & JPA Defaults
+
+| Feature                 | Lazy Loading (`FetchType.LAZY`)                                 | Eager Loading (`FetchType.EAGER`)                                   |
+| ----------------------- | --------------------------------------------------------------- | ------------------------------------------------------------------- |
+| **When Data Loads**     | **On demand** (only when you call `.getItems()`)                | **Immediately** when the parent entity is loaded                    |
+| **Memory & Query Cost** | **Low** — avoids pulling unused rows                            | **High** — risks massive `JOIN`s and over-fetching                  |
+| **Default For**         | `@OneToMany`, `@ManyToMany` _(Collections)_                     | `@ManyToOne`, `@OneToOne` _(Single associations)_                   |
+| **Main Gotcha**         | `LazyInitializationException` if accessed outside a transaction | **N+1 Query Problem** or loading half your database unintentionally |
+
+---
+
+#### Code Example: Overriding Eager Defaults
+
+Because `@ManyToOne` and `@OneToOne` default to `EAGER`, best practice in production Spring Boot apps is to **explicitly switch every relationship to `FetchType.LAZY**` and fetch associations selectively only when a specific endpoint needs them:
+
+```java
+@Entity
+public class Order {
+
+    @Id
+    private Long id;
+
+    // Default is EAGER — explicitly override to LAZY to prevent unnecessary joins!
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "customer_id")
+    private Customer customer;
+
+    // Default is already LAZY
+    @OneToMany(mappedBy = "order", fetch = FetchType.LAZY)
+    private List<OrderItem> items = new ArrayList<>();
+}
+
+```
+
+---
+
+#### Two Classic Production Pitfalls
+
+1. **`LazyInitializationException`:**
+   - If you load an `Order` inside a `@Transactional` service method, return it to a `@RestController` (after the database session has closed), and Jackson tries to serialize `order.getItems()`, Hibernate throws `LazyInitializationException: could not initialize proxy - no Session`.
+   - **Fix:** Map entities to **DTOs inside the service transaction**, or use `JOIN FETCH` / `@EntityGraph` in your repository query when you know you need the child records.
+2. **The N+1 Query Problem:**
+   - Fetching 50 orders (`1` query) and looping over each order to call `order.getItems()` triggers `50` extra `SELECT` statements (`1 + N` queries), crushing database performance.
+   - **Fix:** Fetch them together in a single query using `@Query("SELECT o FROM Order o JOIN FETCH o.items")`.
+
+---
+
+### 25. The N+1 Query Problem
+
+The **N+1 Query Problem** is the single most common performance bottleneck in JPA/Hibernate apps. It happens when your code executes **1 initial query** to fetch a list of $N$ parent entities, and then silently fires **$N$ additional `SELECT` queries**—one for each parent—to load their lazy child relationships.
+
+Instead of executing 1 database round-trip, fetching 100 authors and their books triggers **101 separate SQL queries** ($1 + 100$), hammering database CPU and network latency.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Spring Boot App
+    participant DB as Database
+
+    Note over App,DB: ❌ The N+1 Problem (1 + N Queries)
+    App->>DB: 1. SELECT * FROM authors (Returns N=3 authors)
+    App->>DB: 2. SELECT * FROM books WHERE author_id = 1
+    App->>DB: 3. SELECT * FROM books WHERE author_id = 2
+    App->>DB: 4. SELECT * FROM books WHERE author_id = 3
+
+    Note over App,DB: ✅ Fixed with JOIN FETCH / @EntityGraph (1 Query)
+    App->>DB: 1. SELECT a.*, b.* FROM authors a LEFT JOIN books b ON a.id = b.author_id
+
+```
+
+---
+
+#### How It Happens in Code
+
+```java
+// 1. Runs 1 query: SELECT * FROM authors
+List<Author> authors = authorRepository.findAll();
+
+// 2. Loops N times -> fires 1 extra query PER author!
+for (Author author : authors) {
+    System.out.println(author.getName() + " wrote " + author.getBooks().size() + " books");
+}
+```
+
+---
+
+#### 3 Ways to Fix It
+
+| Solution                    | How It Works                                                                                                                                                         | Best When To Use                                                                                                         |
+| --------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ |
+| **`JOIN FETCH` (JPQL)**     | Explicitly instructs Hibernate to load both parent and child in a single SQL `JOIN` query.                                                                           | Custom JPQL queries where you want full control over filtering and joins.                                                |
+| **`@EntityGraph`**          | Declaratively specifies which association paths to fetch eagerly on a standard Spring Data repository method—without writing raw JPQL.                               | Keeping derived query methods (`findAll()`, `findByStatus()`) clean and readable.                                        |
+| **`@BatchSize(size = 25)`** | Tells Hibernate to fetch lazy collections in batches using an `IN (?, ?, ...)` clause instead of 1 by 1 (reduces $N+1$ to $1 + \lceil N / \text{batchSize} \rceil$). | Fallback safety net on entities when you cannot predict every query path, or when fetching multiple collections at once. |
+
+---
+
+#### Code Examples: `JOIN FETCH` vs `@EntityGraph`
+
+```java
+public interface AuthorRepository extends JpaRepository<Author, Long> {
+
+    // Solution 1: JPQL JOIN FETCH (loads Authors + Books in 1 SQL query)
+    // Note: Use LEFT JOIN FETCH so authors with 0 books are still included!
+    @Query("SELECT DISTINCT a FROM Author a LEFT JOIN FETCH a.books")
+    List<Author> findAllWithBooksJpql();
+
+    // Solution 2: @EntityGraph (no custom JPQL needed!)
+    @Override
+    @EntityGraph(attributePaths = {"books"})
+    List<Author> findAll();
+}
+```
+
+---
+
+#### Two Crucial Gotchas to Remember
+
+- **Avoid `JOIN FETCH` with Pagination (`Pageable`):** Calling `JOIN FETCH` on a `@OneToMany` collection alongside `Pageable` forces Hibernate to fetch **all rows into JVM memory** and paginate in RAM (logging `HHH90003004: firstResult/maxResults specified with collection fetch; applying in memory!`). Instead, paginate IDs first or use `@BatchSize`.
+- **Multiple Collections (`MultipleBagFetchException`):** Fetching two `List` collections simultaneously with `JOIN FETCH` throws `MultipleBagFetchException` due to Cartesian product explosion—fetch them in separate queries or use `Set` / `@BatchSize`.
+
+---
+
+### 26. Entity Relationships
+
+Relational databases connect tables using **Foreign Keys**, while Java connects objects using references and collections. JPA bridges this gap with relationship annotations—telling Hibernate which table owns the foreign key and how cascading or fetching should behave.
+
+```mermaid
+erDiagram
+    CUSTOMER ||--o{ ORDER : "1 Customer places N Orders (@OneToMany / @ManyToOne)"
+    STUDENT }o--o{ COURSE : "N Students enroll in M Courses (@ManyToMany via Join Table)"
+
+    CUSTOMER {
+        bigint id PK
+        varchar name
+    }
+    ORDER {
+        bigint id PK
+        bigint customer_id FK
+        decimal total
+    }
+    STUDENT {
+        bigint id PK
+        varchar name
+    }
+    COURSE {
+        bigint id PK
+        varchar title
+    }
+
+```
+
+---
+
+#### The 3 Core Relationships at a Glance
+
+| Annotation        | Database Table Mapping                                                                                       | Default Fetch Type                        | Owning Side (Holds Foreign Key)                                             |
+| ----------------- | ------------------------------------------------------------------------------------------------------------ | ----------------------------------------- | --------------------------------------------------------------------------- |
+| **`@ManyToOne`**  | Adds a **Foreign Key column** (e.g., `customer_id`) directly onto this entity's table.                       | `FetchType.EAGER` _(Override to `LAZY`!)_ | **Always the Owning Side** (uses `@JoinColumn`).                            |
+| **`@OneToMany`**  | Does **not** create a column on the parent table; mirrors the child's foreign key via `mappedBy`.            | `FetchType.LAZY`                          | **Inverse / Non-Owning Side** (unless unidirectional without `mappedBy`).   |
+| **`@ManyToMany`** | Creates a **3rd Join Table** (e.g., `student_courses`) holding two foreign keys (`student_id`, `course_id`). | `FetchType.LAZY`                          | Either side (pick one side to own `@JoinTable`, the other uses `mappedBy`). |
+
+---
+
+#### 1. `@ManyToOne` & `@OneToMany` (Bidirectional Best Practice)
+
+In a bidirectional relationship, **`@ManyToOne` is always the owning side** (the table with the foreign key column), while `@OneToMany` uses `mappedBy` to point back to the field name on the child entity.
+
+```java
+@Entity
+public class Customer {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    // Inverse side: 'customer' is the field name inside Order.java
+    @OneToMany(mappedBy = "customer", cascade = CascadeType.ALL, orphanRemoval = true)
+    private List<Order> orders = new ArrayList<>();
+
+    // Helper method keeps both sides in sync in Java memory!
+    public void addOrder(Order order) {
+        orders.add(order);
+        order.setCustomer(this);
+    }
+}
+
+@Entity
+@Table(name = "orders")
+public class Order {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    // Owning side: physically creates the 'customer_id' FK column in 'orders' table
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "customer_id", nullable = false)
+    private Customer customer;
+}
+
+```
+
+---
+
+#### 2. `@ManyToMany` (Join Table Pattern)
+
+When multiple records on both sides relate to each other (e.g., Students and Courses), JPA maps them through an intermediate join table.
+
+```java
+@Entity
+public class Student {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    // Owning side defines the Join Table
+    @ManyToMany
+    @JoinTable(
+        name = "student_courses",
+        joinColumns = @JoinColumn(name = "student_id"),
+        inverseJoinColumns = @JoinColumn(name = "course_id")
+    )
+    private Set<Course> courses = new HashSet<>();
+}
+
+@Entity
+public class Course {
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    // Inverse side points to Student.courses
+    @ManyToMany(mappedBy = "courses")
+    private Set<Student> students = new HashSet<>();
+}
+
+```
+
+---
+
+#### Three Production Rules to Live By
+
+- **Never forget `mappedBy` on bidirectional `@OneToMany`:** If you omit `mappedBy`, Hibernate treats them as _two separate_ unidirectional relationships and generates an unnecessary third join table (`customer_orders`).
+- **Use `Set` instead of `List` for `@ManyToMany`:** Removing an element from a `@ManyToMany` `List` forces Hibernate to `DELETE` _all_ rows for that student in the join table and re-insert the remaining ones. Using `Set` deletes only the single targeted row.
+- **Break `@ManyToMany` into two `@ManyToOne`s when you need extra columns:** If your join table needs metadata like `enrolledAt` or `grade`, create an explicit `Enrollment` entity with two `@ManyToOne` relationships instead.
+
+---
+
+### 27. `cascade` vs `orphanRemoval`
+
+When you save or delete a parent entity (like an `Order`), what happens to its child entities (like `OrderItem`s)? JPA gives you two separate mechanisms to automate child lifecycle operations—and developers frequently confuse them:
+
+- **`cascade`:** Propagates state transitions (`PERSIST`, `MERGE`, `REMOVE`, etc.) from a parent entity down to its children.
+- **`orphanRemoval = true`:** Automatically deletes a child row from the database when it is **disconnected** from its parent's collection—even though the parent itself wasn't deleted.
+
+```mermaid
+flowchart TD
+    Action["Parent-Child Change"] --> Case1{"Did you delete the Parent?<br/>orderRepo.delete(order)"}
+    Case1 -- "Yes" --> Cascade["CascadeType.REMOVE / ALL<br/>Deletes Parent AND all Child rows ✅"]
+
+    Case1 -- "No (Parent stays alive)" --> Case2{"Did you remove a Child from the List?<br/>order.getItems().remove(item)"}
+    Case2 -- "orphanRemoval = false" --> Unlink["Sets order_id = NULL (or throws FK error)<br/>Child row stays in DB ⚠️"]
+    Case2 -- "orphanRemoval = true" --> DeleteOrphan["Fires DELETE FROM order_items WHERE id = ?<br/>Child row deleted automatically ✅"]
+
+```
+
+---
+
+#### Quick Comparison Table
+
+| Feature                      | `cascade` (`CascadeType`)                                                                                | `orphanRemoval = true`                                                                       |
+| ---------------------------- | -------------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------- |
+| **Trigger Event**            | A persistence operation happens on the **parent** (`persist()`, `merge()`, `remove()`).                  | A child entity is **unlinked** from the parent (removed from a collection or set to `null`). |
+| **Parent Deleted?**          | **Yes** (`CascadeType.REMOVE` deletes children when the parent is deleted).                              | **Yes** (deleting the parent also removes its children, acting like `CascadeType.REMOVE`).   |
+| **Child Removed from List?** | **Does nothing** — `CascadeType.REMOVE` will **not** delete a child removed from `parent.getChildren()`. | **Deletes the child** from the database automatically upon flush/commit.                     |
+| **Where It Lives**           | `@OneToMany`, `@OneToOne`, `@ManyToOne`, `@ManyToMany`                                                   | Only `@OneToMany` and `@OneToOne` _(strict parent-child ownership)_.                         |
+
+---
+
+#### Common `CascadeType` Options
+
+- **`CascadeType.PERSIST`:** Saving a new parent automatically inserts any new child entities in its collection.
+- **`CascadeType.MERGE`:** Updating a detached parent automatically merges changes to its children.
+- **`CascadeType.REMOVE`:** Deleting a parent automatically deletes all associated children.
+- **`CascadeType.ALL`:** Enables all cascade operations (`PERSIST`, `MERGE`, `REMOVE`, `REFRESH`, `DETACH`).
+
+---
+
+#### Code Example: How They Work Together
+
+```java
+@Entity
+public class Order {
+
+    @Id
+    @GeneratedValue(strategy = GenerationType.IDENTITY)
+    private Long id;
+
+    // CascadeType.ALL handles saving/deleting the whole Order + Items together.
+    // orphanRemoval = true handles deleting a single item when removed from the list!
+    @OneToMany(
+        mappedBy = "order",
+        cascade = CascadeType.ALL,
+        orphanRemoval = true
+    )
+    private List<OrderItem> items = new ArrayList<>();
+
+    public void removeItem(OrderItem item) {
+        items.remove(item);     // Triggers DELETE on OrderItem because orphanRemoval = true
+        item.setOrder(null);
+    }
+}
+
+```
+
+---
+
+#### Two Crucial Safety Rules
+
+- **Never put `CascadeType.REMOVE` or `orphanRemoval = true` on `@ManyToOne` or `@ManyToMany`:** Deleting one `Order` should never cascade-delete the `Customer` who placed it, and deleting a `Student` should never wipe out the shared `Course`!
+- **Only use `orphanRemoval = true` for true private ownership:** Use it when a child cannot meaningfully exist without its parent (e.g., `Order` $\rightarrow$ `OrderItem`, or `BlogPost` $\rightarrow$ `Comment`).
+
+---
+
+### 28. Pagination & Sorting
+
+Returning 50,000 rows from a single `findAll()` endpoint will spike JVM memory, choke network bandwidth, and freeze the frontend. Instead, **Spring Data JPA** lets you slice database results into manageable chunks (**Pagination**) and order them cleanly (**Sorting**) right at the SQL level (`LIMIT`, `OFFSET`, `ORDER BY`).
+
+```mermaid
+flowchart LR
+    Client["Client Request<br/>GET /products?page=0&size=10&sort=price,desc"] --> Ctrl["@RestController<br/>(Pageable / PageRequest)"]
+    Ctrl --> Repo["JpaRepository<br/>findAll(Pageable)"]
+    Repo --> DB[("Database<br/>SELECT ... ORDER BY price DESC LIMIT 10 OFFSET 0")]
+    DB --> Page["Page&lt;Product&gt;<br/>• content: [10 items]<br/>• totalElements / totalPages<br/>• isLast / hasNext"]
+```
+
+---
+
+#### Core Building Blocks
+
+| Class / Interface              | Role                                                      | Key Details                                                                                                                          |
+| ------------------------------ | --------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------ |
+| **`Pageable` / `PageRequest`** | **Input parameter** describing _which_ slice you want.    | **0-indexed!** Page `0` is the very first page. Created via `PageRequest.of(page, size, sort)`.                                      |
+| **`Sort`**                     | Defines ordering rules across one or more fields.         | Supports chaining and direction: `Sort.by("category").ascending().and(Sort.by("price").descending())`.                               |
+| **`Page<T>`**                  | **Return wrapper** with items + full pagination metadata. | Fires **two queries**: one for the data slice, and a second `SELECT count(*)` query to compute `totalPages` and `totalElements`.     |
+| **`Slice<T>`**                 | **Lightweight return wrapper** without total count.       | Skips the expensive `COUNT(*)` query—fetches `size + 1` rows just to check `hasNext()`. Ideal for "Load More" / infinite scroll UIs. |
+
+---
+
+#### Practical Code Pattern (Repository $\rightarrow$ Service $\rightarrow$ Controller)
+
+```java
+// 1. Repository: Simply accept Pageable as the last parameter!
+public interface ProductRepository extends JpaRepository<Product, Long> {
+    Page<Product> findByCategory(String category, Pageable pageable);
+}
+
+// 2. Service: Build PageRequest manually or forward Pageable from controller
+@Service
+public class ProductService {
+    private final ProductRepository productRepository;
+
+    public ProductService(ProductRepository productRepository) {
+        this.productRepository = productRepository;
+    }
+
+    public Page<ProductDto> getProducts(int page, int size, String sortBy) {
+        // 0-based page index, fixed page size, ascending sort
+        Pageable pageable = PageRequest.of(page, size, Sort.by(sortBy).ascending());
+
+        // .map() is built directly into Page<T> for effortless Entity -> DTO conversion!
+        return productRepository.findAll(pageable)
+            .map(product -> new ProductDto(product.getId(), product.getName(), product.getPrice()));
+    }
+}
+
+// 3. Controller: Spring MVC can even bind ?page=0&size=20&sort=name,asc automatically!
+@RestController
+@RequestMapping("/api/products")
+public class ProductController {
+    private final ProductService productService;
+
+    public ProductController(ProductService productService) {
+        this.productService = productService;
+    }
+
+    @GetMapping
+    public Page<ProductDto> listProducts(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "10") int size,
+            @RequestParam(defaultValue = "name") String sortBy) {
+        return productService.getProducts(page, size, sortBy);
+    }
+}
+
+```
+
+---
+
+#### Three Production Tips to Remember
+
+- **Always enforce a maximum `size` cap:** Never trust a raw `?size=1000000` query parameter from an API client—clamp `Math.min(size, 100)` or configure `spring.data.web.pageable.max-page-size=100` so users cannot trigger an accidental full-table dump.
+- **Watch out for deep `OFFSET` slowdowns:** Standard `PageRequest` uses SQL `OFFSET` ($O(N)$ scan cost as page numbers climb into the tens of thousands). For massive tables or infinite feeds, switch to **Keyset / Cursor-based Pagination** (`WHERE id > :lastSeenId ORDER BY id ASC LIMIT 20`).
+- **Index your `Sort` columns:** Sorting unindexed columns on large tables forces the database to run a slow disk-based `filesort` on every page request.
+
+---
+
+### 29. SQL Optimization
+
+Even the cleanest Spring Boot code will crawl if the underlying SQL queries force the database to scan millions of rows on every request. **SQL Optimization** comes down to helping the database engine locate the exact rows it needs with minimal disk I/O and CPU work.
+
+```mermaid
+flowchart TD
+    Slow["Slow SQL Query"] --> Explain["1. Run EXPLAIN / EXPLAIN ANALYZE<br/>Inspect the execution plan"]
+    Explain --> Scan{"Full Table Scan<br/>(Seq Scan)?"}
+
+    Scan -- Yes --> Index["2. Add B-Tree / Composite Index<br/>on WHERE, JOIN, and ORDER BY columns"]
+    Scan -- No --> Tune["3. Tune Query & Projection<br/>• Replace SELECT * with explicit columns<br/>• Make WHERE clauses sargable"]
+
+    Index --> Verify["4. Re-run EXPLAIN ANALYZE<br/>Confirm Index Scan & lower latency ✅"]
+    Tune --> Verify
+```
+
+---
+
+#### The 4 Pillars of SQL Optimization
+
+| Technique                            | What It Does                                                                                                                                                                                         | Big-O Impact                                                    |
+| ------------------------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------- |
+| **1. Indexing**                      | Builds a sorted lookup structure (typically a **B-Tree**) on key columns so the database jumps straight to matching rows instead of reading every row one by one.                                    | Turns a Full Table Scan $O(N)$ into an Index Lookup $O(\log N)$ |
+| **2. `EXPLAIN` / `EXPLAIN ANALYZE`** | Reveals the database optimizer's step-by-step execution plan—showing whether it used an index (`Index Scan`) or scanned the entire table (`Seq Scan`), plus row estimates and actual execution time. | Diagnoses the exact bottleneck before guessing                  |
+| **3. Query Tuning (Sargability)**    | Rewrites `WHERE` conditions so the engine can actually use your indexes—avoiding functions on indexed columns, leading wildcards (`LIKE '%term'`), and implicit type casts.                          | Prevents accidental index bypasses                              |
+| **4. Avoid `SELECT *`**              | Fetches only the specific columns your DTO/UI actually needs—slashing network payload, disk I/O, and unlocking **Index-Only Scans** (covering indexes).                                              | Cuts memory, I/O, and enables covering index reads              |
+
+---
+
+#### Practical SQL Examples: Slow vs. Optimized
+
+```sql
+-- 1. Inspect the query plan first (PostgreSQL example)
+EXPLAIN ANALYZE
+SELECT id, email, status
+FROM orders
+WHERE customer_id = 42 AND status = 'PAID';
+
+-- 2. Create a composite index matching filter order (most selective / equality first)
+CREATE INDEX idx_orders_customer_status ON orders (customer_id, status);
+
+-- ❌ NON-SARGABLE (Breaks index usage by wrapping column in a function!)
+SELECT id, total FROM orders WHERE YEAR(created_at) = 2026;
+
+-- ✅ SARGABLE (Uses index range scan cleanly!)
+SELECT id, total FROM orders
+WHERE created_at >= '2026-01-01' AND created_at < '2027-01-01';
+
+-- ❌ OVER-FETCHING (Pulls heavy unused TEXT/BLOB columns & breaks covering indexes)
+SELECT * FROM users WHERE email = 'rendy@example.com';
+
+-- ✅ TARGETED PROJECTION (In Spring Data JPA, use Interface Projections or DTO constructors)
+SELECT id, email, full_name FROM users WHERE email = 'rendy@example.com';
+
+```
+
+---
+
+#### Three Production Rules to Remember
+
+- **Indexes speed up reads, but slow down writes:** Every `INSERT`, `UPDATE`, and `DELETE` must also update every index on that table—don't blindly index every column; index columns used in `WHERE`, `JOIN`, and `ORDER BY`.
+- **Know the Leftmost Prefix Rule:** A composite index on `(a, b, c)` speeds up queries filtering on `(a)`, `(a, b)`, or `(a, b, c)`—but **cannot** speed up a query filtering only on `(b)` or `(c)`.
+- **Use DTO Projections in Spring Data JPA:** Instead of fetching full `@Entity` graphs when you only need 3 columns for a table view, return a Spring Data **Interface Projection** or JPQL `SELECT new com.example.UserSummaryDto(...)` so Hibernate generates lean SQL automatically.
+
+---
+
+### 30. Batch Processing
+
+By default, if you save 1,000 entities inside a loop (`repository.saveAll(items)`), Hibernate fires **1,000 separate `INSERT` network round-trips** to your database—one row at a time. That network chatter slows bulk imports to a crawl.
+
+**JDBC Batching** groups multiple SQL statements together into a single network packet (e.g., 50 inserts per trip), dramatically slashing network latency and transaction overhead.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant App as Spring Boot / Hibernate
+    participant DB as Database
+
+    Note over App,DB: ❌ Without Batching (1,000 Round-Trips)
+    App->>DB: INSERT INTO items VALUES (1, ...)
+    App->>DB: INSERT INTO items VALUES (2, ...)
+    App->>DB: ... (998 more individual trips)
+
+    Note over App,DB: ✅ With hibernate.jdbc.batch_size=50 (20 Round-Trips)
+    App->>DB: Batch #1: [INSERT 1 .. INSERT 50]
+    App->>DB: Batch #2: [INSERT 51 .. INSERT 100]
+    App->>DB: ... (18 more batched trips)
+```
+
+---
+
+#### Essential `application.properties` Configuration
+
+Setting `batch_size` alone isn't quite enough for optimal throughput—you also want Hibernate to group identical SQL statements together so they don't break the batch sequence:
+
+```properties
+# 1. Group up to 50 SQL statements per JDBC batch
+spring.jpa.properties.hibernate.jdbc.batch_size=50
+
+# 2. Sort INSERTs and UPDATEs by entity type so mixed operations don't break batches
+spring.jpa.properties.hibernate.order_inserts=true
+spring.jpa.properties.hibernate.order_updates=true
+
+# 3. (PostgreSQL only) Rewrites batched INSERTs into multi-value inserts for massive speedups
+spring.datasource.hikari.data-source-properties.reWriteBatchedInserts=true
+
+```
+
+---
+
+#### The `#1` Gotcha: `GenerationType.IDENTITY` Silently Disables Batching!
+
+If your entity uses `@GeneratedValue(strategy = GenerationType.IDENTITY)`, **Hibernate completely disables `INSERT` batching**!
+
+- **Why?** Because `IDENTITY` forces the database to generate the primary key _only after_ executing each individual `INSERT` row—so Hibernate cannot wait to batch 50 rows together when it needs each generated ID immediately.
+- **The Fix:** Switch to **`GenerationType.SEQUENCE`** (with `allocationSize = 50`) or client-generated **UUIDs / ULIDs** so Hibernate can pre-allocate IDs in memory and ship full batches cleanly.
+
+---
+
+#### Memory-Safe Batching Pattern (`flush()` + `clear()`)
+
+When inserting tens of thousands of rows inside a single `@Transactional` method, Hibernate keeps every saved entity cached in its **First-Level Cache** (Persistence Context)—which can trigger an `OutOfMemoryError` if you never clear it.
+
+```java
+@Service
+public class ProductImportService {
+
+    @PersistenceContext
+    private EntityManager entityManager;
+
+    private static final int BATCH_SIZE = 50;
+
+    @Transactional
+    public void bulkImport(List<Product> products) {
+        for (int i = 0; i < products.size(); i++) {
+            entityManager.persist(products.get(i));
+
+            // Every 50 items: push SQL batch to DB and clear 1st-level cache to free RAM!
+            if (i > 0 && i % BATCH_SIZE == 0) {
+                entityManager.flush();
+                entityManager.clear();
+            }
+        }
+        // Flush any remaining items at the end
+        entityManager.flush();
+        entityManager.clear();
+    }
+}
+
+```
+
+---
+
+#### Key Takeaways
+
+- **Use `GenerationType.SEQUENCE` (not `IDENTITY`)** if you want Hibernate `INSERT` batching to actually work.
+- **Always `flush()` and `clear()`** inside large loops so the Hibernate Persistence Context doesn't grow unbounded and crash with an`OutOfMemoryError`.
+- **Verify it works:** Turn on `spring.jpa.properties.hibernate.generate_statistics=true` in `dev` to confirm Hibernate logs `Executing X JDBC batch statements` instead of individual inserts.
+
+### 31. Transaction Isolation Levels
+
+When multiple users update and read the same database tables simultaneously, transactions can accidentally interfere with each other—leading to corrupted reads, disappearing rows, or inconsistent totals.
+
+**Transaction Isolation Levels** define how invisible one transaction's uncommitted changes are to other concurrent transactions. Higher isolation prevents more data anomalies, at the cost of lower concurrency and higher locking/MVCC overhead.
+
+```mermaid
+flowchart LR
+    RU["1. READ_UNCOMMITTED<br/>Fastest • Lowest Safety<br/>Allows Dirty, Non-Repeatable & Phantom Reads"] --> RC["2. READ_COMMITTED<br/>Default in Postgres & Oracle<br/>Blocks Dirty Reads"]
+    RC --> RR["3. REPEATABLE_READ<br/>Default in MySQL (InnoDB)<br/>Blocks Dirty & Non-Repeatable Reads"]
+    RR --> SER["4. SERIALIZABLE<br/>Slowest • Highest Safety<br/>Blocks All Anomalies (Runs as if Sequential)"]
+
+```
+
+---
+
+#### The 3 Concurrency Read Anomalies (Quick Refresher)
+
+Before comparing isolation levels, keep these three bugs in mind:
+
+- **Dirty Read:** Transaction A reads uncommitted data written by Transaction B—if Transaction B later rolls back, Transaction A used phantom data that never officially existed.
+- **Non-Repeatable Read:** Transaction A reads the same row twice within one transaction and gets two different values because Transaction B updated and committed that row in between.
+- **Phantom Read:** Transaction A runs the same `WHERE` query twice (e.g., `SELECT COUNT(*) FROM orders WHERE status = 'NEW'`) and sees new rows appear or disappear because Transaction B inserted/deleted matching rows and committed in between.
+
+---
+
+#### Isolation Levels Matrix
+
+| Isolation Level        | Dirty Read   | Non-Repeatable Read | Phantom Read                        | Performance & Concurrency                                                                                                      |
+| ---------------------- | ------------ | ------------------- | ----------------------------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| **`READ_UNCOMMITTED`** | ❌ Possible  | ❌ Possible         | ❌ Possible                         | **Highest throughput** (zero read locks; rarely used in production).                                                           |
+| **`READ_COMMITTED`**   | ✅ Prevented | ❌ Possible         | ❌ Possible                         | **High** — default in **PostgreSQL**, **Oracle**, and **SQL Server**.                                                          |
+| **`REPEATABLE_READ`**  | ✅ Prevented | ✅ Prevented        | ❌ Possible _(Prevented in InnoDB)_ | **Moderate** — default in **MySQL (InnoDB)** (which also prevents phantoms via Next-Key Locks / MVCC).                         |
+| **`SERIALIZABLE`**     | ✅ Prevented | ✅ Prevented        | ✅ Prevented                        | **Lowest throughput** — executes transactions as if strictly one after another; high lock contention / serialization failures. |
+
+---
+
+#### How to Configure in Spring Boot (`@Transactional`)
+
+By default, Spring's `@Transactional` uses `Isolation.DEFAULT`, which inherits whatever isolation level your underlying database uses (e.g., `READ_COMMITTED` on PostgreSQL or `REPEATABLE_READ` on MySQL):
+
+```java
+@Service
+public class AccountingService {
+
+    // Uses the database's default isolation level
+    @Transactional
+    public void standardTransfer() {
+        // ...
+    }
+
+    // Enforce stricter isolation when generating end-of-day financial reports
+    // so mid-report updates don't skew totals
+    @Transactional(isolation = Isolation.REPEATABLE_READ, readOnly = true)
+    public FinancialReport generateDailyBalanceSheet() {
+        // Every SELECT inside this method sees a consistent point-in-time snapshot
+        return buildReport();
+    }
+
+    // Strictest isolation for critical inventory / seat booking where race conditions are unacceptable
+    @Transactional(isolation = Isolation.SERIALIZABLE)
+    public void reserveLastConcertTicket(Long ticketId) {
+        // Note: Be prepared to catch CannotAcquireLockException / SerializationFailure and retry!
+    }
+}
+
+```
+
+---
+
+#### Three Production Rules to Remember
+
+- **Know your database's default:** Moving an app from MySQL (`REPEATABLE_READ`) to PostgreSQL (`READ_COMMITTED`) quietly relaxes isolation unless you specify it explicitly.
+- **Always implement retries for `SERIALIZABLE` (and `REPEATABLE_READ` in Postgres):** Modern MVCC databases (like PostgreSQL) don't lock everything up front—instead, they throw a `40001` serialization error at commit time if a conflict happened, expecting your application (e.g., via `@Retryable`) to retry the transaction cleanly.
+- **Pair `readOnly = true` on reporting queries:** Marking read transactions `@Transactional(readOnly = true)` allows Hibernate to skip dirty-checking snapshots and lets databases route reads to read-replicas.
+
+---
+
+### 32. Handling Deadlocks in SQL
+
+A **SQL Deadlock** occurs when two or more database transactions permanently block each other because each holds a row or table lock that the other transaction needs to finish.
+
+Because neither transaction can move forward, the database engine's **deadlock detector** automatically steps in, picks one transaction as the **victim**, rolls it back, and throws a deadlock exception (e.g., PostgreSQL `40P01` or MySQL `Error 1213`) so the surviving transaction can complete.
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant T1 as Transaction 1 (Transfer A → B)
+    participant DB as Database Lock Manager
+    participant T2 as Transaction 2 (Transfer B → A)
+
+    T1->>DB: UPDATE accounts SET balance = ... WHERE id = A (Locks Row A 🔒)
+    T2->>DB: UPDATE accounts SET balance = ... WHERE id = B (Locks Row B 🔒)
+    T1->>DB: UPDATE accounts SET balance = ... WHERE id = B (Waits for B ⏳)
+    T2->>DB: UPDATE accounts SET balance = ... WHERE id = A (Waits for A ⏳)
+    DB-->>T2: 💥 Deadlock Detected! Rolls back T2 (Victim)
+    DB-->>T1: Acquires Lock B & Commits ✅
+
+```
+
+---
+
+#### 5 Proven Strategies to Prevent & Handle SQL Deadlocks
+
+| Strategy                                | How It Works                                                                                                             | Why It Helps                                                                                                                          |
+| --------------------------------------- | ------------------------------------------------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------- |
+| **1. Consistent Lock Ordering**         | Always update/lock rows in a deterministic global order (e.g., sorted by ascending primary key `id`).                    | Eliminates circular wait chains—if both transactions lock `id = 1` before `id = 2`, one waits cleanly while the other finishes.       |
+| **2. Keep Transactions Short & Lean**   | Never make external HTTP calls, send emails, or run slow file I/O inside a `@Transactional` block.                       | Reduces the time window during which rows stay locked, slashing collision probability.                                                |
+| **3. Use Proper Indexes**               | Ensure `WHERE` clauses in `UPDATE` and `DELETE` statements hit an index.                                                 | Without an index, the database scans and locks **every row** in the table (or huge gap ranges) instead of just the single target row. |
+| **4. Retry Failed Transactions**        | Catch `CannotAcquireLockException` / `DeadlockLoserDataAccessException` in Spring and retry with a small random backoff. | Because databases resolve deadlocks by rolling back one victim, a clean retry almost always succeeds immediately.                     |
+| **5. Lower Isolation Levels (If Safe)** | Use `READ_COMMITTED` instead of `REPEATABLE_READ` or `SERIALIZABLE` when strict snapshot guarantees aren't needed.       | Relaxes gap locks and next-key locks, significantly lowering lock contention.                                                         |
+
+---
+
+#### Code Example: Consistent Lock Ordering + Spring Retry
+
+```java
+@Service
+public class WalletTransferService {
+
+    private final AccountRepository accountRepository;
+
+    public WalletTransferService(AccountRepository accountRepository) {
+        this.accountRepository = accountRepository;
+    }
+
+    // Automatically retries up to 3 times with jitter if the DB picks this tx as a deadlock victim
+    @Retryable(
+        retryFor = CannotAcquireLockException.class,
+        maxAttempts = 3,
+        backoff = @Backoff(delay = 100, multiplier = 2, random = true)
+    )
+    @Transactional
+    public void transfer(Long fromId, Long toId, BigDecimal amount) {
+        // 1. Enforce consistent lock ordering by ascending ID!
+        Long firstLockId = Math.min(fromId, toId);
+        Long secondLockId = Math.max(fromId, toId);
+
+        // 2. Acquire pessimistic row locks (SELECT ... FOR UPDATE) in fixed order
+        Account first = accountRepository.findByIdForUpdate(firstLockId);
+        Account second = accountRepository.findByIdForUpdate(secondLockId);
+
+        Account source = fromId.equals(first.getId()) ? first : second;
+        Account target = toId.equals(first.getId()) ? first : second;
+
+        // 3. Perform fast in-memory balance update (no external API calls inside tx!)
+        source.debit(amount);
+        target.credit(amount);
+    }
+}
+
+```
+
+---
+
+#### Two Production Rules to Remember
+
+- **Always retry _outside_ the `@Transactional` boundary:** Make sure `@Retryable` wraps `@Transactional` (or runs at a higher AOP order) so each retry starts a brand-new database transaction with a clean Hibernate persistence context—never reuse a rolled-back `EntityManager`.
+- **Add random jitter to retry backoffs:** If two colliding transactions both retry at the exact same millisecond, they can deadlock a second time—random jitter breaks synchronization cleanly.
