@@ -1,0 +1,73 @@
+---
+sidebar_position: 1
+title: '1. Introduction'
+---
+
+# Introduction
+
+## Key Takeaways
+
+- **Why Microservices?** Companies are breaking up massive monolithic apps into microservices because they are **easier to scale**, **faster to develop**, **spark innovation**, and drastically **cut down time-to-market** for new features.
+- **The Core Stack:** You'll master building production-grade Java microservices using **Spring Boot**, packaging them with **Docker**, and orchestrating them at scale with **Kubernetes** and **Helm**.
+- **Production Readiness:** Building a service is just step one. True production microservices require **centralized config, service discovery, API gateways, resilience patterns, observability, security, and event-driven messaging**.
+
+---
+
+## Main Discussion
+
+### Why Microservices Matter Right Now
+
+Traditional monolithic applications bundle everything into one giant codebase. When one tiny feature needs an update or gets hit with massive traffic, the whole system feels the pain.
+
+Microservices split an application into small, independent, loosely coupled services. This architectural shift gives engineering teams four major wins:
+
+1. **Independent Scaling:** Scale only the high-traffic parts of your app instead of duplicating the entire monolith.
+2. **Faster Development:** Small teams own individual services and ship code without stepping on each other's toes.
+3. **Tech & Feature Innovation:** Easier to experiment and adopt modern tools per service.
+4. **Accelerated Time-to-Market:** Push new enhancements to users rapidly without waiting for a massive monolithic release cycle.
+
+### The Course Roadmap & Ecosystem
+
+Going from a local Spring Boot app to a cloud-deployed microservices ecosystem happens in distinct stages. Here is the end-to-end architecture and learning roadmap covered in this course:
+
+```mermaid
+flowchart TD
+    A[1. Architecture & Sizing<br/>Monolith vs. Microservices & Boundaries] --> B[2. Core Services<br/>Spring Boot REST APIs, Validation & Docs]
+    B --> C[3. Containerization<br/>Dockerizing Spring Boot Apps]
+    C --> D[4. Infrastructure & Routing<br/>Config Server, Eureka Discovery & Spring Cloud Gateway]
+    D --> E[5. Resilience & Observability<br/>Resilience4j, Prometheus & Grafana]
+    E --> F[6. Security & Async Events<br/>OAuth2/OpenID, RabbitMQ & Apache Kafka]
+    F --> G[7. Orchestration & Cloud<br/>Kubernetes, Helm & Cloud Deployment]
+```
+
+#### Phase 1: Foundation & Packaging
+
+- **Architecture & Boundaries:** Understanding monoliths vs. microservices, how to right-size services, and how to identify clean domain boundaries.
+- **Spring Boot Standards:** Building clean REST APIs with proper input validation and API documentation.
+- **Docker:** Containerizing Spring Boot apps so they run identically everywhere—a mandatory baseline skill for microservice devs.
+
+#### Phase 2: Cloud-Native Plumbing (Spring Cloud)
+
+- **Configuration Management:** Externalizing and centralizing properties across environments using **Spring Cloud Config Server**.
+- **Service Discovery:** Letting services find and talk to each other dynamically using **Eureka Server**.
+- **Edge Routing:** Building a single, secure front door into your network with **Spring Cloud Gateway**.
+
+#### Phase 3: Production Hardening
+
+- **Resilience & Fault Tolerance:** Preventing cascading failures when a service goes down using **Resilience4j** patterns (circuit breakers, retries, rate limiters).
+- **Observability & Monitoring:** Tracking metrics, health, and logs using **Prometheus** and **Grafana**.
+- **Security:** Locking down APIs and microservices using **Spring Security**, **OAuth2**, and **OpenID Connect**.
+
+#### Phase 4: Event-Driven & Cloud Deployment
+
+- **Asynchronous Messaging:** Decoupling services with event-driven architecture using **RabbitMQ**, **Spring Cloud Stream**, **Spring Cloud Functions**, and **Apache Kafka**.
+- **Kubernetes & Helm:** Orchestrating containers in a **Kubernetes** cluster, managing deployments with **Helm** charts, and deploying the whole stack into a live cloud environment.
+
+---
+
+## Real World Example
+
+Think about an **e-commerce platform during a massive flash sale (like Black Friday)**:
+
+- **In a Monolith:** Millions of users browsing products and adding items to their cart will crash the entire app—taking down checkout, user logins, and order tracking all at once. To handle the load, you have to spin up massive copies of the _entire_ application, even though nobody is updating their profile settings.
+- **In Microservices:** The `Catalog Service` and `Cart Service` scale up automatically in Kubernetes to handle the browsing spike, while the `Account Profile Service` stays small and cheap. If the `Recommendation Engine` slows down, **Resilience4j** trips a circuit breaker and gracefully hides recommendations so customers can still check out smoothly.
