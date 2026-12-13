@@ -1,0 +1,82 @@
+---
+sidebar_position: 4
+title: '3. Monolith vs SOA vs Microservices'
+keywords: [monolith, soa, microservices, architecture, comparison]
+---
+
+# Monolith vs SOA vs Microservices
+
+## Key Takeaways
+
+- **The One-Line Distinction:** **Monoliths** are indivisible blocks, **SOA** separates technical layers (UI vs. Backend), and **Microservices** separate individual **business domains**.
+- **There Is No Free Lunch:** **Microservices** win on parallel development, agility, granular scalability, and speed to market. **Monoliths** punch back and win on operational simplicity, raw in-process performance, and a smaller security surface.
+- **The Modern Choice:** Almost nobody starts a greenfield project with SOA today. The real-world architectural decision is always **Monolith vs. Microservices** based on your team size, application complexity, and release frequency.
+
+---
+
+## Main Discussion
+
+### Granularity: Layers vs. Domains
+
+The quickest way to tell these three architectures apart is by looking at how they slice the system:
+
+```mermaid
+flowchart TB
+    subgraph M["Monolith (Indivisible Unit)"]
+        M1["UI + Accounts + Cards + Loans<br/>(Single Codebase & Single DB)"]
+    end
+
+    subgraph S["SOA (Coarse-Grained Layers)"]
+        S1["UI Layer"] <--> ESB["ESB"] <--> S2["Backend Layer<br/>(Accounts + Cards + Loans)"]
+    end
+
+    subgraph MS["Microservices (Fine-Grained Domains)"]
+        MS1["Accounts<br/>(Code + DB)"]
+        MS2["Cards<br/>(Code + DB)"]
+        MS3["Loans<br/>(Code + DB)"]
+    end
+```
+
+- **Monolith (Single Unit):** One indivisible block containing UI, business logic, and data access.
+- **SOA (Coarse-Grained):** Splits the UI from the backend via an Enterprise Service Bus (ESB), but the backend remains one big lump sharing a codebase and database.
+- **Microservices (Fine-Grained):** Splits the backend into autonomous services aligned with specific business domains, each owning its codebase, database, and deployment lifecycle.
+
+### Head-to-Head Scorecard
+
+Putting all three patterns in the ring feature by feature reveals why neither side gets a shutout:
+
+| Feature                    | Monolith                                                   | SOA                                                        | Microservices                                           | Winner            |
+| -------------------------- | ---------------------------------------------------------- | ---------------------------------------------------------- | ------------------------------------------------------- | ----------------- |
+| **Parallel Development**   | Trapped in one shared codebase; constant merge conflicts   | UI and backend teams move separately; backend still shared | Complete autonomy per domain team                       | **Microservices** |
+| **Agility**                | Low; upgrading a framework risks the entire app            | Moderate; decoupled presentation layer                     | High; upgrade languages/frameworks per service          | **Microservices** |
+| **Scalability**            | Painful; must duplicate the whole jumbo app manually       | Hard; must also scale the central ESB                      | Automated, granular scaling per service via Docker/K8s  | **Microservices** |
+| **Speed to Market**        | Slow; requires cross-team coordination and full regression | Moderate                                                   | Fast; ship improvements in days or minutes              | **Microservices** |
+| **Operational Simplicity** | High; just one server/app to monitor and maintain          | Low; 3 moving parts (UI, Backend, ESB)                     | Hard; managing hundreds of containers across clusters   | **Monolith**      |
+| **Performance & Security** | Fast in-memory method calls inside one trust boundary      | Network hops through an ESB                                | Network latency over REST/events; larger attack surface | **Monolith**      |
+
+### The Decision Framework
+
+Because **microservices are not a silver bullet**, choosing the right architecture comes down to matching the pattern to your organizational reality:
+
+```mermaid
+flowchart TD
+    Start{"Evaluate Project & Org"} --> Q1{"Small app & small team?<br/>Infrequent deployments?"}
+    Q1 -- Yes --> Monolith["Choose Monolith<br/>(Leverage simplicity & speed)"]
+    Q1 -- No --> Q2{"Large complex domain?<br/>Frequent independent releases?"}
+    Q2 -- Yes --> Microservices["Choose Microservices<br/>(Accept ops overhead for agility)"]
+
+```
+
+- **Go Monolith when:** Your application is small, your team is compact, and you don't need frequent independent deployments. Simplicity here is a strategic advantage, not a compromise.
+- **Go Microservices when:** Your application is large, multiple teams need to ship features rapidly without blocking each other, and you are ready to invest in container orchestration and observability tooling to tame the operational complexity.
+
+---
+
+## Real World Example
+
+### Scaling EazyBank During Peak Hours
+
+Suppose **EazyBank** launches a viral credit card promotion, causing **Cards** traffic to spike by $10\times$ while **Accounts** and **Loans** remain at normal baseline traffic:
+
+- **In a Monolith:** You are forced to spin up $10$ full copies of the entire EazyBank application on heavy servers and manually configure load balancers—wasting compute resources on Loans and Accounts modules that don't need scaling.
+- **In Microservices:** Kubernetes automatically scales _only_ the `Cards` service containers to absorb the spike, while `Accounts` and `Loans` keep running on minimal resources. Meanwhile, if the `Accounts` team wants to push a UI/API tweak that afternoon, they deploy it in minutes without touching the busy `Cards` containers.
