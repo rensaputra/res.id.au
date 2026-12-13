@@ -1,0 +1,67 @@
+---
+sidebar_position: 1
+title: '1. How to Build Microservices'
+---
+
+# How to Build Microservices
+
+## Key Takeaways
+
+- **Challenge #1 (Building Services at Scale):** Traditional Java packaging (`WAR`/`EAR` files deployed onto external Tomcat or application servers) works for a single monolith, but collapses under the operational weight of hundreds or thousands of microservices.
+- **The Solution — Spring Boot:** Spring Boot removes boilerplate XML/Java configuration and bundles an embedded server directly into self-contained executable artifacts, making microservices fast to build and effortless to deploy.
+- **Prerequisite Check:** Comfortable knowledge of core Spring concepts—**Spring Beans**, **Dependency Injection (DI)**, and **Autowiring**—is essential so you can focus on distributed architecture rather than basic framework mechanics.
+
+---
+
+## Main Discussion
+
+### Why Traditional Java Packaging Fails at Microservice Scale
+
+In traditional Java web development, shipping code required a heavy multi-step ceremony:
+
+```mermaid
+flowchart LR
+    subgraph Traditional["Traditional Java Web App (Slow at Scale)"]
+        direction LR
+        T1["Write & Compile<br/>Java Classes"] --> T2["Package into<br/>WAR / EAR"]
+        T2 --> T3["Configure External<br/>Tomcat / App Server"]
+        T3 --> T4["Deploy & Wait<br/>for Server Restart"]
+    end
+
+    subgraph Modern["Spring Boot Microservice (Fast & Self-Contained)"]
+        direction LR
+        M1["Write Spring Boot<br/>Service"] --> M2["Package Fat JAR<br/>(Embedded Tomcat)"]
+        M2 --> M3["Run Anywhere<br/>(java -jar / Container)"]
+    end
+
+```
+
+- **Manageable for 1 App:** Deploying a single `WAR` file to a dedicated Tomcat server is fine when you only maintain one monolith.
+- **Impossible for 2,000 Services:** Large enterprises routinely run hundreds or even $2,000+$ microservices. Manually maintaining external application servers, XML configurations, and slow `WAR`/`EAR` deployment pipelines for every single service creates massive friction and slows down delivery.
+
+### How Spring Boot Solves Challenge #1
+
+Spring Boot is the foundational framework used throughout this course to build production microservices because it eliminates traditional bottlenecks:
+
+1. **Zero Boilerplate Configuration:** Opinionated auto-configuration sets up sensible defaults automatically instead of forcing you to write endless configuration files.
+2. **Self-Contained Executables:** Applications package into a standalone executable JAR with an **embedded web server** (like Tomcat) built right in—no external server installation required.
+3. **Cloud & Container Ready:** Because each microservice is self-contained, it maps cleanly to a single OS process or Docker container (`java -jar accounts-service.jar`).
+
+### Core Spring Prerequisites
+
+Before diving deep into distributed microservice patterns, make sure you have a solid grasp of core Spring fundamentals:
+
+- **Spring Beans & IoC Container:** How Spring instantiates, manages, and wires application objects.
+- **Dependency Injection (DI) & Autowiring:** Injecting components cleanly via constructors (`@Autowired` / implicit constructor injection) rather than tight coupling with `new`.
+- **Supporting Ecosystem Basics:** Familiarity with building REST controllers, Spring Data JPA, and basic Spring Security concepts helps you focus purely on microservice architecture.
+
+---
+
+## Real World Example
+
+### Deploying 500 Services at Enterprise Scale
+
+Imagine an enterprise banking platform running **500 distinct microservices** across `Accounts`, `Cards`, `Loans`, `Payments`, and `Notifications`:
+
+- **With Traditional `WAR` Deployments:** Operations teams would have to provision, patch, and configure external Tomcat servers across hundreds of VMs, manage shared server dependencies, and wait through slow server deployment cycles every time a developer fixes a bug.
+- **With Spring Boot:** Each team builds a self-contained Spring Boot JAR (`cards-service.jar`) that starts up in seconds with its own embedded server. Spinning up $50$ instances during peak traffic is as simple as running that single self-contained artifact inside lightweight containers.
