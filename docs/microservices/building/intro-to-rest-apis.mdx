@@ -1,0 +1,89 @@
+---
+sidebar_position: 3
+title: '3. Introduction to REST APIs: Concepts & Best Practices'
+keywords: ['REST API', 'HTTP', 'JSON', 'OpenAPI', 'Swagger']
+---
+
+# Introduction to REST APIs: Concepts & Best Practices
+
+## Key Takeaways
+
+- **The Universal Bridge:** **REST (Representational State Transfer)** is the standard synchronous communication style connecting mobile apps, React/Angular web frontends, and peer microservices over HTTP using lightweight **JSON** payloads.
+- **Respect HTTP Semantics:** Map **CRUD** operations strictly to their intended HTTP verbs—`POST` (Create), `GET` (Read), `PUT` (Full Replace), `PATCH` (Partial Update), and `DELETE` (Remove). Never mutate data via `GET` or read data via `DELETE`.
+- **Production Hygiene:** Never trust incoming client payloads. Always enforce **server-side input validation**, return **clear, actionable error responses** instead of generic `500` errors, and publish interactive **OpenAPI / Swagger** documentation so consumers can integrate without guesswork.
+
+---
+
+## Main Discussion
+
+### How REST Connects Modern Clients & Microservices
+
+REST enables **synchronous request-response communication**: a client sends an HTTP request to an exposed endpoint and waits for the JSON response before proceeding.
+
+```mermaid
+flowchart LR
+    Mobile["Mobile App<br/>(iOS / Android)"] -- "HTTP / JSON" --> Gateway["REST API Endpoints<br/>(Spring Boot Microservice)"]
+    Web["Web Frontend<br/>(React / Angular)"] -- "HTTP / JSON" --> Gateway
+    Peer["Other Microservices<br/>(Cards / Loans)"] -- "HTTP / JSON" --> Gateway
+    Gateway --> DB[("Service Database")]
+
+```
+
+- **Lightweight Payload:** JSON is human-readable, compact, and natively parsed across virtually every programming language and frontend framework.
+- **Sync vs. Async:** While asynchronous messaging (like Kafka or RabbitMQ) decouples event-driven flows, REST remains the default workhorse for immediate, request-response operations.
+
+### The 4 Non-Negotiable REST API Best Practices
+
+#### 1. Map CRUD Operations to Proper HTTP Methods
+
+Every business resource (such as an account, card, or loan record) should be manipulated using standard HTTP verbs so any developer immediately understands what an endpoint does:
+
+| CRUD Operation       | HTTP Method | Behavior                                        | Example Endpoint            |
+| -------------------- | ----------- | ----------------------------------------------- | --------------------------- |
+| **Create**           | `POST`      | Creates a brand-new resource                    | `POST /api/accounts`        |
+| **Read**             | `GET`       | Retrieves resource data (idempotent, read-only) | `GET /api/accounts/1001`    |
+| **Update (Full)**    | `PUT`       | Replaces an existing resource entirely          | `PUT /api/accounts/1001`    |
+| **Update (Partial)** | `PATCH`     | Modifies only specific fields of a resource     | `PATCH /api/accounts/1001`  |
+| **Delete**           | `DELETE`    | Removes an existing resource                    | `DELETE /api/accounts/1001` |
+
+#### 2. Never Trust Client Input (Server-Side Validation)
+
+Even if a frontend app or upstream microservice claims to validate data, your API must always validate incoming payloads before touching business logic or the database. In Spring Boot, Jakarta Bean Validation annotations enforce data integrity right at the controller boundary:
+
+```java
+public record CustomerDto(
+    @NotEmpty(message = "Name cannot be null or empty")
+    String name,
+
+    @NotEmpty(message = "Email address cannot be null or empty")
+    @Email(message = "Email address should be a valid value")
+    String email
+) {}
+
+```
+
+#### 3. Meaningful Exception Handling
+
+When validation fails or a resource is missing, never leak raw stack traces or return a vague `500 Internal Server Error`. Return structured error payloads with appropriate HTTP status codes (`400 Bad Request`, `404 Not Found`) explaining _exactly_ what failed so the client can fix it without guessing:
+
+```json
+{
+  "apiPath": "uri=/api/accounts",
+  "errorCode": "BAD_REQUEST",
+  "errorMessage": "Email address should be a valid value",
+  "errorTime": "2026-12-15T18:54:00"
+}
+```
+
+#### 4. Living API Documentation (OpenAPI & Swagger)
+
+In organizations running hundreds or thousands of APIs, tribal knowledge does not scale. Integrating **OpenAPI 3** with **Swagger UI** (via `springdoc-openapi`) automatically inspects your Spring Boot controllers and generates interactive browser documentation so frontend, mobile, and external teams can discover and test endpoints independently.
+
+---
+
+## Real World Example
+
+### Mobile Banking & Food Delivery in Action
+
+- **Checking Your Bank Balance:** When you open the EazyBank mobile app, your account balance isn't stored locally on your phone. The app fires a synchronous `GET /api/accounts/{accountNumber}` request over HTTPS and waits until the Accounts microservice replies with your current JSON balance.
+- **Placing a Food Delivery Order:** Tapping **Place Order** triggers a `POST /api/orders` request containing your cart items and delivery address. If you accidentally leave the delivery address blank, the Order microservice's validation layer rejects it immediately with a `400 Bad Request` telling the app `"Delivery address is required"` before any kitchen ticket is created.

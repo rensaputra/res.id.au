@@ -1,0 +1,102 @@
+---
+sidebar_position: 2
+title: '2. Introduction to Spring Boot: Less Configuration, More Coding!'
+---
+
+# Introduction to Spring Boot: Less Configuration, More Coding!
+
+## Key Takeaways
+
+- **Core Mission:** Built on top of the Spring Framework, **Spring Boot** eliminates boilerplate XML/Java setup and external server management so you focus purely on writing business logic.
+- **The 5 Pillars of Spring Boot:**
+  1. **Auto-Configuration:** Inspects your classpath and wires sensible defaults automatically (e.g., port `8080`), while letting you override anything via properties.
+  2. **Embedded Web Servers:** Bundles Tomcat, Jetty, or Undertow directly inside your executable **Fat JAR**—no external server installation needed.
+  3. **Starter Dependencies:** Curated, version-compatible dependency bundles so you never fight Maven dependency conflicts.
+  4. **Spring Boot Actuator:** Production-ready health checks, memory/request metrics, and monitoring endpoints out of the box.
+  5. **Cloud-Native Ready:** Self-contained JARs map cleanly to Docker containers, Kubernetes clusters, and major clouds (AWS, Azure, GCP).
+
+---
+
+## Main Discussion
+
+### Traditional Java Web Apps vs. Spring Boot
+
+A decade ago, shipping a Java web application meant installing a runtime, installing and configuring an external server (Tomcat/JBoss), packaging a `WAR`/`EAR` file, deploying manually, and waiting for server restarts. Spring Boot collapses that entire workflow into a single self-contained **Fat JAR** (also called an **Uber JAR**):
+
+```mermaid
+flowchart LR
+    subgraph Traditional["Traditional Java Workflow (WAR / EAR)"]
+        direction LR
+        T1["Install JVM"] --> T2["Install External<br/>Tomcat / JBoss"]
+        T2 --> T3["Package WAR / EAR"]
+        T3 --> T4["Manual Deploy &<br/>Server Restart"]
+    end
+
+    subgraph SpringBoot["Spring Boot Workflow (Fat / Uber JAR)"]
+        direction LR
+        S1["Business Logic +<br/>Dependencies +<br/>Embedded Tomcat"] --> S2["Single Executable JAR"]
+        S2 --> S3["java -jar app.jar<br/>(Runs Anywhere)"]
+    end
+
+```
+
+### The 5 Superpowers of Spring Boot
+
+#### 1. Auto-Configuration
+
+Spring Boot acts like an intelligent assistant. It scans the libraries on your classpath and automatically configures beans with sensible defaults:
+
+- Add a web dependency $\rightarrow$ Spring Boot configures an embedded web server on default port `8080`.
+- Never locked in $\rightarrow$ Override any default effortlessly in `application.properties` or `application.yml`:
+
+```yaml
+server:
+  port: 8081
+```
+
+#### 2. Embedded Web Servers
+
+Instead of installing and maintaining standalone Tomcat, Jetty, or Undertow servers on every machine, Spring Boot embeds the web server directly inside your application binary. Starting the JAR automatically starts the HTTP server—making microservices trivial to run locally or inside containers.
+
+#### 3. Starter Dependencies
+
+Manually hunting down compatible Maven versions for database drivers, ORM frameworks, and connection pools leads to version conflict hell. **Starters** bundle tested, compatible libraries into a single dependency:
+
+```xml
+<!-- One starter brings in Spring MVC, Jackson JSON, Validation, and Embedded Tomcat -->
+<dependency>
+    <groupId>org.springframework.boot</groupId>
+    <artifactId>spring-boot-starter-web</artifactId>
+</dependency>
+
+```
+
+#### 4. Production-Ready Features (Spring Boot Actuator)
+
+Once deployed, operations teams need instant answers: _Is the service up? Is the database reachable? How much memory is it consuming?_ Adding `spring-boot-starter-actuator` exposes ready-made endpoints like `/actuator/health` and `/actuator/metrics` with zero custom monitoring code.
+
+#### 5. Cloud-Native by Design
+
+Because a Fat JAR bundles your code, dependencies, and server into one portable artifact, it drops straight into a **Docker** container, scales horizontally in **Kubernetes**, and deploys seamlessly to **AWS, Azure, or GCP**.
+
+### Quick Comparison
+
+| Dimension         | Traditional Java (`WAR` / `EAR`)              | Spring Boot (`Fat JAR`)                           |
+| ----------------- | --------------------------------------------- | ------------------------------------------------- |
+| **Web Server**    | External (Tomcat, JBoss) installed separately | Embedded inside the JAR (Tomcat, Jetty, Undertow) |
+| **Configuration** | Heavy manual XML / Java boilerplate           | Auto-configured defaults + property overrides     |
+| **Dependencies**  | Manual version matching across dozens of JARs | Curated, version-aligned Starter POMs             |
+| **Observability** | Custom health/metrics endpoints required      | Out-of-the-box via Spring Boot Actuator           |
+| **Portability**   | Tied to pre-configured server environments    | Copy JAR anywhere and run `java -jar`             |
+
+---
+
+## Real World Example
+
+### Spinning Up EazyBank's `Accounts` Microservice
+
+Suppose you need to launch the **Accounts** microservice for EazyBank:
+
+1. You include `spring-boot-starter-web`, `spring-boot-starter-data-jpa`, and `spring-boot-starter-actuator` in your `pom.xml`.
+2. Maven builds a single self-contained file: `accounts-0.0.1-SNAPSHOT.jar`.
+3. To deploy it on a fresh Linux server or inside a Docker container, you only need a Java runtime and a single command—no Tomcat installation, no XML server setup, and `/actuator/health` is immediately live for Kubernetes health checks.
