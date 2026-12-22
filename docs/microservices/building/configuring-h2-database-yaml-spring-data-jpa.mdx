@@ -1,0 +1,89 @@
+---
+sidebar_position: 6
+title: '6. Configuring H2 Database, YAML & Spring Data JPA'
+---
+
+# Configuring H2 Database, YAML & Spring Data JPA
+
+## Key Takeaways
+
+- **YAML Over `.properties`:** Both `application.yaml` and `application.yml` work identically in Spring Boot. YAML eliminates repetitive prefixes (like `spring.datasource.*`) and prepares you for cloud-native configs in **Docker, Kubernetes, and GitHub Actions**.
+- **Never Guess Properties:** Bookmark the [**Common Application Properties**](https://docs.spring.io/spring-boot/appendix/application-properties/index.html) appendix in the official Spring Boot documentation to look up exact keys, descriptions, and default values (like `spring.h2.console.enabled` defaulting to `false`).
+- **Smart Persistence Setup:** Wiring `spring.datasource.*` connects your app to the **H2 in-memory database**, while `spring.jpa.*` tells **Hibernate** which SQL dialect to speak (`H2Dialect`), how to sync tables (`ddl-auto: update`), and to print executed SQL queries (`show-sql: true`) for easy debugging.
+
+---
+
+## Main Discussion
+
+### How Spring Boot Connects to H2
+
+```mermaid
+flowchart LR
+    App["Spring Boot App<br/>(application.yaml)"] --> JPA["Spring Data JPA<br/>(Hibernate + H2Dialect)"]
+    JPA -- "JDBC Connection<br/>jdbc:h2:mem:testdb" --> H2[("H2 In-Memory DB")]
+    Browser["Developer Browser<br/>localhost:8080/h2-console"] -- "Visual SQL UI" --> H2
+
+```
+
+### Converting `.properties` to `application.yaml`
+
+In traditional `.properties` files, parent prefixes repeat on every single line and values use `=`. In **YAML**, you nest keys under a shared parent using **indentation** and separate keys from values with a **colon + space (`: `)**.
+
+#### Traditional `.properties` (Repetitive)
+
+```properties
+spring.datasource.url=jdbc:h2:mem:testdb
+spring.datasource.driver-class-name=org.h2.Driver
+spring.datasource.username=sa
+spring.datasource.password=
+spring.h2.console.enabled=true
+spring.jpa.database-platform=org.hibernate.dialect.H2Dialect
+spring.jpa.hibernate.ddl-auto=update
+spring.jpa.show-sql=true
+
+```
+
+#### Clean `application.yaml` (Nested & Readable)
+
+```yaml
+server:
+  port: 8080
+
+spring:
+  application:
+    name: accounts
+  datasource:
+    url: jdbc:h2:mem:testdb
+    driverClassName: org.h2.Driver # Both camelCase and kebab-case work
+    username: sa
+    password: ''
+  h2:
+    console:
+      enabled: true # Default path is /h2-console
+  jpa:
+    database-platform: org.hibernate.dialect.H2Dialect
+    hibernate:
+      ddl-auto: update
+    show-sql: true
+```
+
+> **YAML Golden Rule:** Indentation is law. If `h2:` is accidentally shifted left to the root level instead of nested under `spring:`, Spring Boot treats it as an unknown top-level property and ignores your configuration.
+
+### Decoding the JPA & H2 Properties
+
+| Property                            | Value                             | What It Does                                                                                           |
+| ----------------------------------- | --------------------------------- | ------------------------------------------------------------------------------------------------------ |
+| `spring.datasource.url`             | `jdbc:h2:mem:testdb`              | Points JDBC to an in-memory (`mem`) H2 database named `testdb`.                                        |
+| `spring.datasource.driverClassName` | `org.h2.Driver`                   | Specifies the JDBC driver class for H2.                                                                |
+| `spring.h2.console.enabled`         | `true`                            | Turns on the built-in web UI at `http://localhost:8080/h2-console` (disabled by default).              |
+| `spring.jpa.database-platform`      | `org.hibernate.dialect.H2Dialect` | Instructs Hibernate to generate SQL queries using H2-specific syntax.                                  |
+| `spring.jpa.hibernate.ddl-auto`     | `update`                          | Automatically creates/updates database tables to match your Java entity classes.                       |
+| `spring.jpa.show-sql`               | `true`                            | Logs every generated SQL statement to your console so you can verify what JPA executes under the hood. |
+
+### Verifying the H2 Web Console
+
+1. Rebuild and restart the application.
+2. Open your browser and navigate to `http://localhost:8080/h2-console`.
+3. Confirm the **Driver Class**, **JDBC URL** (`jdbc:h2:mem:testdb`), **User Name** (`sa`), and **Password** (blank) match your `application.yaml`.
+4. Click **Test Connection**, then **Connect** to open the live SQL workspace.
+   ![](./images/h2-console.png)
