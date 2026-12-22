@@ -1,0 +1,80 @@
+---
+sidebar_position: 4
+title: '4. Bootstrapping Your First Microservice with Spring Initializr'
+---
+
+# Bootstrapping Your First Microservice with Spring Initializr
+
+## Key Takeaways
+
+- **Zero-Boilerplate Setup:** Use **[start.spring.io](https://start.spring.io)** (Spring Initializr) to generate a complete Maven project skeleton, wrapper scripts, and `pom.xml` in seconds.
+- **Project Metadata & Packaging:** Configure as **Maven + Java (latest LTS)**, **JAR packaging** (ready for Docker/Kubernetes), and **YAML** configuration (`application.yml`), using `au.id.res.rendybank` / `accounts` for the first Rendy Bank service.
+- **Core Starter Stack:** Start with **Spring Web, H2 Database, Spring Data JPA, Actuator, DevTools, Lombok, and Validation**—giving you REST endpoints, in-memory persistence, observability, fast reloads, zero-boilerplate POJOs, and request validation out of the box.
+
+---
+
+## Main Discussion
+
+### Spring Initializr Configuration Blueprint
+
+```mermaid
+flowchart LR
+    Init["start.spring.io"] --> Meta["Metadata<br/>Maven | Java LTS | JAR | YAML<br/>Group: au.id.res.rendybank<br/>Artifact: accounts"]
+    Meta --> Deps["7 Core Dependencies<br/>Web | H2 | JPA | Actuator<br/>DevTools | Lombok | Validation"]
+    Deps --> Zip["Download ZIP<br/>Extract to /section2/accounts"]
+    Zip --> IDE["Open /section2 in IntelliJ<br/>(Multi-service workspace)"]
+
+```
+
+| Setting              | Value                              | Why It Matters                                                           |
+| -------------------- | ---------------------------------- | ------------------------------------------------------------------------ |
+| **Build Tool**       | Maven                              | Standard dependency management & build lifecycle across the course       |
+| **Spring Boot**      | Latest Stable                      | Keeps you on supported security patches and modern features              |
+| **Group / Artifact** | `au.id.res.rendybank` / `accounts` | Base package `au.id.res.rendybank.accounts` for consistency              |
+| **Packaging**        | `JAR`                              | Self-contained executable JAR with embedded Tomcat—ideal for Docker      |
+| **Configuration**    | `YAML`                             | Cleaner, hierarchical syntax (`application.yml`) than flat `.properties` |
+| **Java Version**     | Latest LTS                         | Pairs cleanly with modern Spring Boot releases                           |
+
+### The 7 Essential Dependencies
+
+| Dependency               | Purpose                                                                        | Notes                                                    |
+| ------------------------ | ------------------------------------------------------------------------------ | -------------------------------------------------------- |
+| **Spring Web**           | Builds REST APIs via Spring MVC & embedded Tomcat                              | Core web starter                                         |
+| **H2 Database**          | Lightweight in-memory SQL database                                             | Great for local dev; swapped for MySQL later with Docker |
+| **Spring Data JPA**      | ORM & repository layer to eliminate manual JDBC code                           | Maps Java entities to DB tables                          |
+| **Spring Boot Actuator** | Built-in observability endpoints (`/actuator/health`, metrics)                 | Essential for Kubernetes probes & monitoring             |
+| **Spring Boot DevTools** | Fast automatic restarts on code changes                                        | Automatically disabled in production                     |
+| **Lombok**               | Compile-time generation of getters, setters, constructors, `equals`/`hashCode` | Eliminates Java boilerplate                              |
+| **Validation**           | Jakarta Bean Validation (`@NotEmpty`, `@Email`, etc.)                          | Enforces server-side input integrity                     |
+
+### Entry Point: `@SpringBootApplication`
+
+When you open `AccountsApplication.java`, you'll see the single annotation that bootstraps the entire microservice:
+
+```java
+package au.id.res.rendybank.accounts;
+
+import org.springframework.boot.SpringApplication;
+import org.springframework.boot.autoconfigure.SpringBootApplication;
+
+@SpringBootApplication
+public class AccountsApplication {
+    public static void main(String[] args) {
+        SpringApplication.run(AccountsApplication.class, args);
+    }
+}
+
+```
+
+Under the hood, `@SpringBootApplication` combines three core annotations:
+
+1. **`@SpringBootConfiguration`:** Marks the class as a source of Spring bean definitions.
+2. **`@EnableAutoConfiguration`:** Automatically wires beans based on classpath dependencies.
+3. **`@ComponentScan`:** Scans `au.id.res.rendybank.accounts` and sub-packages to discover components.
+
+### Workspace Organization (IntelliJ Tip)
+
+- **Open the Parent Folder (`section2`):** Instead of opening `accounts/` directly, open the parent `rendy-bank-microservices/` directory in IntelliJ and click **Trust Project** $\rightarrow$ **Load Maven Project**. As you add `loans` and `cards` later, all three microservices sit cleanly inside one workspace.
+- **Verify the Build:** Run **Build $\rightarrow$ Build Project** and download library sources/docs from the Maven tool window so you can inspect Spring Boot source code directly (`Ctrl`/`Cmd` + Click).
+
+---

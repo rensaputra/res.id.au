@@ -1,0 +1,92 @@
+---
+sidebar_position: 5
+title: '5. Building Your First REST API with Spring Boot'
+---
+
+# Building Your First REST API with Spring Boot
+
+## Key Takeaways
+
+- **Controller Layer Basics:** Annotate your controller class with `@RestController` and map HTTP GET endpoints with `@GetMapping("/path")` inside a dedicated `.controller` sub-package (`au.id.res.rendybank.accounts.controller`).
+- **Zero-Touch Auto-Configuration:** On startup, Spring Boot inspects your classpath and automatically spins up an **embedded Tomcat server** (default port `8080`), configures the **H2 in-memory database**, and exposes **Actuator** endpoints—zero XML required.
+- **Externalized Config & Dev Productivity:** Override defaults cleanly in `application.yml` using the `${ENV_VAR:default_value}` fallback syntax, customize colorized console logs, and leverage **Spring Boot DevTools** for sub-second automatic restarts (`~0.3s` vs. `~3s` cold start).
+
+---
+
+## Main Discussion
+
+### Request Flow & First REST Controller
+
+When a client or browser hits `http://localhost:8080/sayHello`, Spring Boot routes the HTTP `GET` request directly to your mapped Java method:
+
+```mermaid
+sequenceDiagram
+    actor Client as Browser / Client
+    participant Tomcat as Embedded Tomcat (:8080)
+    participant Ctrl as AccountsController (@RestController)
+
+    Client->>Tomcat: GET /sayHello
+    Tomcat->>Ctrl: Route to @GetMapping("/sayHello")
+    Ctrl-->>Tomcat: Return "Hello World"
+    Tomcat-->>Client: 200 OK ("Hello World")
+
+```
+
+```java
+package au.id.res.rendybank.accounts.controller;
+
+import org.springframework.web.bind.annotation.GetMapping;
+import org.springframework.web.bind.annotation.RestController;
+
+@RestController
+public class AccountsController {
+
+    @GetMapping("/sayHello")
+    public String sayHello() {
+        return "Hello World";
+    }
+}
+
+```
+
+- **`@RestController`:** Tells Spring Boot to register the class as a REST endpoint provider during component scanning and write return values directly to the HTTP response body.
+- **`@GetMapping("/sayHello")`:** Maps incoming HTTP `GET` requests at `/sayHello` to the `sayHello()` method.
+
+### Customizing Defaults in `application.yml`
+
+Instead of hardcoding values that force you to rebuild and redeploy every time an environment changes, Spring Boot lets you inject **environment variables with fallback defaults** using `${ENV_VAR:default_value}`:
+
+```yaml
+spring:
+  application:
+    name: accounts
+
+server:
+  port: ${SERVER_PORT:8080} # Uses SERVER_PORT env var if set; otherwise defaults to 8080
+
+logging:
+  pattern:
+    console: '${LOGPATTERN_CONSOLE:%green(%d{HH:mm:ss.SSS}) %blue(%-5level) %red([%thread]) %yellow(%logger{15}) - %cyan(%msg%n)}'
+```
+
+- **Port Override:** Setting `server.port` lets you avoid port collisions later when running `accounts`, `loans`, and `cards` simultaneously on your machine.
+- **Colorized Console Log Breakdown:**
+  - `%green(%d{HH:mm:ss.SSS})` $\rightarrow$ Timestamp in green
+  - `%blue(%-5level)` $\rightarrow$ Log level (`INFO`, `WARN`, `ERROR`, `DEBUG`) padded to 5 chars in blue
+  - `%red([%thread])` $\rightarrow$ Thread name in red
+  - `%yellow(%logger{15})` $\rightarrow$ Class/logger name in yellow
+  - `%cyan(%msg%n)` $\rightarrow$ Actual log message + newline in cyan
+
+### Fast Iteration with Spring Boot DevTools & IntelliJ Setup
+
+- **DevTools Hot Restart:** When you edit `"Hello World"` to `"Hi World"` and trigger a build, DevTools detects the class change and reloads only the modified application classes—cutting restart time by roughly $10\times$:
+
+  | Startup Type           | Typical Time | What Happens                                                 |
+  | ---------------------- | ------------ | ------------------------------------------------------------ |
+  | **Initial Cold Start** | `~3.0s`      | Initializes full JVM, classpath, auto-config, H2, and Tomcat |
+  | **DevTools Restart**   | `~0.3s`      | Reloads only changed project classes                         |
+
+- **Required Lombok Setting (IntelliJ):** Go to **Settings $\rightarrow$ Build, Execution, Deployment $\rightarrow$ Compiler $\rightarrow$ Annotation Processors** and check **Enable annotation processing** so Lombok annotations compile properly.
+- **Console Tip:** Toggle **Soft-Wrap** in the IntelliJ Run console to avoid horizontal scrolling on long log lines.
+
+---

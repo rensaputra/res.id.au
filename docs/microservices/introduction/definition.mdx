@@ -1,0 +1,83 @@
+---
+sidebar_position: 5
+title: '4. Definition of Microservices'
+keywords: [microservices, definition, architecture, lewis, fowler]
+---
+
+# Definition of Microservices
+
+## Key Takeaways
+
+- **The Industry-Standard Definition:** Coined by **James Lewis and Martin Fowler**, microservices is an architectural approach to developing a single application as a **suite of small services**, each **running in its own process**, communicating via **lightweight mechanisms**, modeled around **business capabilities**, and **independently deployable** via automated CI/CD pipelines.
+- **Domain Over Technical Layers:** Never split microservices by technical layers (like a "UI service" and a "Database service"). Always slice them around real business capabilities (like `Accounts`, `Cards`, and `Loans`).
+- **Interview-Ready Elevator Pitch:** Memorizing this five-part definition gives you a crisp, authoritative answer for interviews and stakeholder meetings without needing a 20-minute history lesson.
+
+---
+
+## Main Discussion
+
+### The Lewis & Fowler Definition
+
+> _"Microservices is an approach to developing a single application as a suite of small services, each running in its own process and communicating with lightweight mechanisms, built around business capabilities and independently deployable by fully automated deployment machinery."_  
+> — **James Lewis & Martin Fowler**
+
+### Breaking Down the 5 Pillars
+
+```mermaid
+flowchart LR
+    Def["Microservices Definition"] --> P1["1. Suite of Small Services<br/>Focused on single problems"]
+    Def --> P2["2. Own Process<br/>Isolated restarts & scaling"]
+    Def --> P3["3. Lightweight Mechanisms<br/>REST APIs / Async Events"]
+    Def --> P4["4. Business Capabilities<br/>Domain-aligned boundaries"]
+    Def --> P5["5. Independently Deployable<br/>Automated CI/CD pipelines"]
+
+```
+
+#### 1. Suite of Small Services
+
+Instead of building one giant codebase, you decompose a single application into focused, bite-sized services. Each service exists to solve one specific business problem cleanly.
+
+#### 2. Running in Its Own Process
+
+Every service executes inside its own isolated OS process or container. Because processes are isolated, restarting, upgrading, or scaling one service never forces you to restart the rest of the application.
+
+#### 3. Communicating with Lightweight Mechanisms
+
+Rather than bulky enterprise middleware (like SOAP/XML over an ESB), services talk over the network using lightweight, developer-friendly protocols such as **REST/JSON**, **gRPC**, or **asynchronous event streams** (Kafka/RabbitMQ).
+
+#### 4. Built Around Business Capabilities
+
+Services are organized around business domains rather than technical layers:
+
+- **Wrong (Technical Slicing):** `Controller Service`, `Business Logic Service`, `DAO Service`
+- **Right (Business Capability Slicing):** `Accounts Service`, `Cards Service`, `Loans Service`, `Payments Service`
+
+#### 5. Independently Deployable by Automated Machinery
+
+Shipping code to production happens per service through automated CI/CD pipelines (such as GitHub Actions or Jenkins). Pushing a commit to one service builds, tests, and deploys _only_ that service without touching its neighbors.
+
+---
+
+## Real World Example
+
+### Shipping an Update in EazyBank
+
+Imagine a developer updates an interest-rate calculation inside the **Accounts** microservice and pushes the commit to GitHub:
+
+```mermaid
+sequenceDiagram
+    actor Dev as Developer
+    participant GH as GitHub Repo (Accounts)
+    participant CI as CI/CD Pipeline
+    participant Acc as Accounts Service
+    participant Card as Cards & Loans Services
+
+    Dev->>GH: git push (Accounts update)
+    GH->>CI: Trigger automated build & tests
+    CI->>Acc: Deploy updated Accounts container
+    Note over Card: Zero downtime & zero redeployment
+
+```
+
+1. **Automated Machinery Kicks In:** GitHub triggers an automated CI/CD pipeline that compiles the Java code, runs unit/integration tests, and packages a new Docker image for `Accounts`.
+2. **Zero Collateral Impact:** Only the `Accounts` container is replaced in production. `Cards` and `Loans` keep running uninterrupted without needing testing or redeployment.
