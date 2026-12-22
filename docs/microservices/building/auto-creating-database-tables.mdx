@@ -1,0 +1,102 @@
+---
+sidebar_position: 7
+title: '7. Auto-Creating Database Tables with schema.sql'
+---
+
+# Auto-Creating Database Tables with `schema.sql`
+
+## Key Takeaways
+
+- **Automatic Schema Bootstrapping:** Dropping a file named exactly **`schema.sql`** inside `src/main/resources` instructs Spring Boot to execute its DDL statements automatically on startup against the embedded **H2** database. (Similarly, **`data.sql`** can be used to seed initial rows.)
+- **`ddl-auto` Behavior:** Setting `spring.jpa.hibernate.ddl-auto: update` updates the schema only when needed instead of wiping and recreating tables on every restart (unlike `create` or `create-drop`).
+- **Enterprise Audit Columns:** Every table in Rendy Bank includes four standard audit columns—`created_at`, `created_by`, `updated_at`, and `updated_by`—to track row ownership and modification history.
+
+---
+
+## Main Discussion
+
+### How Spring Boot Initializes `schema.sql`
+
+```mermaid
+flowchart LR
+    Boot["Spring Boot Startup"] --> Check{"Finds resources/schema.sql<br/>+ H2 on classpath?"}
+    Check -- Yes --> Exec["Executes CREATE TABLE IF NOT EXISTS"]
+    Exec --> H2[("H2 Database<br/>Customer & Accounts Tables Ready")]
+
+```
+
+- **Default Naming Convention:** Spring Boot automatically looks for `src/main/resources/schema.sql` (and `data.sql` for seed data). Using a custom filename requires overriding Spring Boot's SQL initialization properties.
+- **Hibernate `ddl-auto` Options:**
+
+  | Value             | Behavior on Startup                                           | Use Case                                      |
+  | ----------------- | ------------------------------------------------------------- | --------------------------------------------- |
+  | **`update`**      | Applies schema changes only if tables/columns don't exist yet | Preserves existing structure during local dev |
+  | **`create`**      | Drops and recreates tables every time the app starts          | Fresh schema on every restart                 |
+  | **`create-drop`** | Creates on startup and drops all tables on clean shutdown     | Automated testing                             |
+  | **`create-only`** | Only runs table creation scripts                              | Initial bootstrap                             |
+
+### Rendy Bank Database Tables (`schema.sql`)
+
+```mermaid
+erDiagram
+    CUSTOMER {
+        int customer_id PK "Auto-increment"
+        varchar name
+        varchar email
+        varchar mobile_number
+        date created_at
+        varchar created_by
+        date updated_at
+        varchar updated_by
+    }
+
+    ACCOUNTS {
+        int customer_id "Logical link (no strict FK constraint)"
+        int account_number PK
+        varchar account_type
+        varchar branch_address
+        date created_at
+        varchar created_by
+        date updated_at
+        varchar updated_by
+    }
+
+    CUSTOMER ||--o{ ACCOUNTS : "customer_id"
+
+```
+
+    ```sql
+    CREATE TABLE IF NOT EXISTS `customer` (
+      `customer_id` int AUTO_INCREMENT PRIMARY KEY,
+      `name` varchar(100) NOT NULL,
+      `email` varchar(100) NOT NULL,
+      `mobile_number` varchar(20) NOT NULL,
+      `created_at` date NOT NULL,
+      `created_by` varchar(20) NOT NULL,
+      `updated_at` date DEFAULT NULL,
+      `updated_by` varchar(20) DEFAULT NULL
+    );
+
+    CREATE TABLE IF NOT EXISTS `accounts` (
+      `customer_id` int NOT NULL,
+      `account_number` int AUTO_INCREMENT PRIMARY KEY,
+      `account_type` varchar(100) NOT NULL,
+      `branch_address` varchar(200) NOT NULL,
+      `created_at` date NOT NULL,
+      `created_by` varchar(20) NOT NULL,
+      `updated_at` date DEFAULT NULL,
+      `updated_by` varchar(20) DEFAULT NULL
+    );
+    ```
+
+- **Audit Columns:** `created_at`, `created_by`, `updated_at`, and `updated_by` provide instant traceability for who created or last modified any record.
+- **Intentionally Simple Relationships:** Although `accounts.customer_id` logically links an account to a `customer`, no formal SQL `FOREIGN KEY` constraint is declared here—keeping the data model lightweight so the course can focus on **microservices architecture** rather than complex JPA relationship mappings.
+
+---
+
+## Real World Example
+
+### Local Dev vs. Enterprise DBA Workflows
+
+- **In Enterprise Production:** Developers rarely execute `CREATE TABLE` scripts directly against production databases. Dedicated **DBA teams** manage schema versioning, migrations, and permissions.
+- **In Local Development:** Instead of getting blocked waiting on a DBA to provision tables, pairing **H2** with `src/main/resources/schema.sql` lets any developer clone the repo, run the app, and immediately verify both `CUSTOMER` and `ACCOUNTS` tables in the H2 Console at `http://localhost:8080/h2-console`.
